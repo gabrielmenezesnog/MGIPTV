@@ -29,11 +29,28 @@ size_t writeToFileCallback(char* ptr, size_t size, size_t nmemb, void* userdata)
     return fwrite(ptr, size, nmemb, file);
 }
 
-}  // namespace
+// Para o atualizador: o que ele baixa vira o próprio app, então o servidor
+// precisa provar quem é e nada pode cair para HTTP num redirecionamento.
+void requireVerifiedHttps(CURL* curl) {
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
+#endif
+    // Raízes embutidas no .nro, para não depender só das que o firmware traz.
+#if defined(__SWITCH__) && !defined(IPTV_CA_BUNDLE)
+#define IPTV_CA_BUNDLE "romfs:/certs/github-roots.pem"
+#endif
+#ifdef IPTV_CA_BUNDLE
+    curl_easy_setopt(curl, CURLOPT_CAINFO, IPTV_CA_BUNDLE);
+#endif
+}
 
-namespace {
-
-HttpResponse performGet(const std::string& url, long timeoutSeconds, long stallSeconds) {
+HttpResponse performGet(const std::string& url, long timeoutSeconds, long stallSeconds, bool verify = false) {
     HttpResponse response;
     CURL* curl = curl_easy_init();
     if (!curl) {
@@ -55,8 +72,13 @@ HttpResponse performGet(const std::string& url, long timeoutSeconds, long stallS
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, stallSeconds);
     }
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    if (verify) {
+        requireVerifiedHttps(curl);
+    } else {
+        // Provedores IPTV costumam usar certificado próprio ou vencido.
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    }
     // A API do GitHub (usada pelo atualizador) responde 403 sem isso —
     // inofensivo pros outros usos (Xtream/M3U ignoram).
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "MGIPTV");
@@ -79,6 +101,10 @@ HttpResponse performGet(const std::string& url, long timeoutSeconds, long stallS
 
 HttpResponse httpGetWithTimeout(const std::string& url, long timeoutSeconds) {
     return performGet(url, timeoutSeconds, 0L);
+}
+
+HttpResponse httpGetVerified(const std::string& url, long timeoutSeconds) {
+    return performGet(url, timeoutSeconds, 0L, true);
 }
 
 HttpResponse httpGet(const std::string& url) {
@@ -159,8 +185,7 @@ bool httpDownloadToFile(const std::string& url, const std::string& destPath, std
     // Bem maior que o timeout padrão — é um binário de dezenas de MB, não
     // uma resposta JSON/imagem pequena.
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 180L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    requireVerifiedHttps(curl);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "MGIPTV");
     if (onProgress) {
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);

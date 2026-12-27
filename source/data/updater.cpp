@@ -62,7 +62,7 @@ void setExecutablePath(const std::string& path) {
 UpdateCheckResult checkForUpdate() {
     UpdateCheckResult result;
 
-    HttpResponse response = httpGetWithTimeout(kLatestReleaseUrl, 10L);
+    HttpResponse response = httpGetVerified(kLatestReleaseUrl, 10L);
     if (!response.ok) {
         result.error = response.error.empty() ? "Falha ao consultar atualizações" : response.error;
         return result;

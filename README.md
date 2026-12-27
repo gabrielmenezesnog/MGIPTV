@@ -24,6 +24,12 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.1.2
+
+- **Atualizador mais seguro:** agora confere o certificado HTTPS do GitHub antes
+  de baixar o novo `.nro`. Se a atualização pelo app falhar, copie o `.nro` da
+  release para o cartão SD.
+
 ## O que mudou na 1.1.1
 
 - **Vozes mudas** em filmes e séries com áudio 5.1: o áudio agora é mixado para

@@ -30,6 +30,10 @@ HttpResponse httpPostJson(const std::string& url, const std::string& jsonBody);
 // pra rodar) por tempo longo demais só por causa de uma imagem decorativa.
 HttpResponse httpGetWithTimeout(const std::string& url, long timeoutSeconds);
 
+// Só HTTPS com certificado conferido. Usado pelo atualizador.
+HttpResponse httpGetVerified(const std::string& url, long timeoutSeconds);
+
+// Também só HTTPS com certificado conferido.
 // Baixa uma URL direto pra um arquivo (streaming via callback do libcurl),
 // em vez de acumular tudo num std::string na memória — usado pelo
 // atualizador (data/updater.cpp) pra baixar o .nro da release, que é bem
