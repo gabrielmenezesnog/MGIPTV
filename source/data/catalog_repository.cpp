@@ -3,6 +3,8 @@
 #include "data/http_client.hpp"
 #include "data/text_utils.hpp"
 #include "data/xtream_client.hpp"
+
+#include <new>
 #include "third_party/nlohmann/json.hpp"
 
 namespace iptv {
@@ -33,20 +35,6 @@ std::string actionForItems(ContentTab tab) {
     return "";
 }
 
-// Providers variam entre mandar `stream_id`/`series_id` como número ou como
-// string — aceita os dois, igual o `Number(...)` implícito do lado web.
-long jsonToLong(const nlohmann::json& value) {
-    if (value.is_number()) return value.get<long>();
-    if (value.is_string()) {
-        try {
-            return std::stol(value.get<std::string>());
-        } catch (...) {
-            return 0;
-        }
-    }
-    return 0;
-}
-
 std::string jsonToString(const nlohmann::json& value) {
     if (value.is_string()) return value.get<std::string>();
     if (value.is_number()) return value.dump();
@@ -60,11 +48,117 @@ std::string categoryNameFor(const std::vector<Category>& categories, const std::
     return "";
 }
 
+// Lê o array de itens em fluxo (SAX), guardando só os campos usados pelo app.
+// Catálogos têm dezenas de milhares de itens: montar o JSON inteiro na memória
+// (ou filtrar com o parser de callback, que é quadrático) é lento demais no
+// Switch.
+class ItemsReader {
+  public:
+    ItemsReader(ContentTab tab, const std::vector<Category>& categories, std::vector<CatalogItem>& out)
+        : tab(tab), categories(categories), out(out) {}
+
+    bool isArray() const { return rootIsArray; }
+
+    bool null() { return value(""); }
+    bool boolean(bool) { return value(""); }
+    bool number_integer(long long number) { return value(std::to_string(number)); }
+    bool number_unsigned(unsigned long long number) { return value(std::to_string(number)); }
+    bool number_float(double number, const std::string&) {
+        // Fora do intervalo de inteiro a conversão é comportamento indefinido.
+        if (!(number > -9e18 && number < 9e18)) return value("");
+        return value(std::to_string(static_cast<long long>(number)));
+    }
+    bool string(std::string& text) { return value(text); }
+    bool binary(nlohmann::json::binary_t&) { return true; }
+
+    bool start_object(std::size_t) {
+        depth++;
+        if (depth == 2) fields = {};
+        return true;
+    }
+    bool end_object() {
+        if (depth == 2 && rootIsArray) finishItem();
+        depth--;
+        return true;
+    }
+    bool start_array(std::size_t) {
+        if (depth == 0) rootIsArray = true;
+        depth++;
+        return true;
+    }
+    bool end_array() {
+        depth--;
+        return true;
+    }
+    bool key(std::string& name) {
+        if (depth == 2) currentKey = name;
+        return true;
+    }
+    bool parse_error(std::size_t, const std::string&, const nlohmann::json::exception&) { return false; }
+
+  private:
+    struct Fields {
+        std::string categoryId, name, streamId, seriesId, streamIcon, cover, containerExtension;
+    };
+
+    bool value(const std::string& text) {
+        if (depth != 2) return true;  // valores aninhados não interessam
+        if (currentKey == "category_id") fields.categoryId = text;
+        else if (currentKey == "name") fields.name = text;
+        else if (currentKey == "stream_id") fields.streamId = text;
+        else if (currentKey == "series_id") fields.seriesId = text;
+        else if (currentKey == "stream_icon") fields.streamIcon = text;
+        else if (currentKey == "cover") fields.cover = text;
+        else if (currentKey == "container_extension") fields.containerExtension = text;
+        return true;
+    }
+
+    void finishItem() {
+        CatalogItem item;
+        item.categoryId = fields.categoryId;
+        item.categoryName = categoryNameFor(categories, fields.categoryId);
+        item.name = stripEmoji(fields.name);
+        if (item.name.empty()) item.name = "Sem nome";
+
+        if (tab == ContentTab::Series) {
+            item.kind = ContentKind::Series;
+            item.streamId = toLong(fields.seriesId);
+            item.id = "series-" + std::to_string(item.streamId);
+            item.logo = fields.cover;
+        } else {
+            bool live = tab == ContentTab::Live;
+            item.kind = live ? ContentKind::Live : ContentKind::Vod;
+            item.streamId = toLong(fields.streamId);
+            item.id = (live ? "live-" : "vod-") + std::to_string(item.streamId);
+            item.logo = fields.streamIcon;
+            item.containerExtension = fields.containerExtension;
+            if (item.containerExtension.empty()) item.containerExtension = live ? "ts" : "mp4";
+        }
+        out.push_back(std::move(item));
+    }
+
+    static long toLong(const std::string& text) {
+        try {
+            return std::stol(text);
+        } catch (...) {
+            return 0;
+        }
+    }
+
+    ContentTab tab;
+    const std::vector<Category>& categories;
+    std::vector<CatalogItem>& out;
+    Fields fields;
+    std::string currentKey;
+    int depth = 0;
+    bool rootIsArray = false;
+};
+
 }  // namespace
 
 CategoriesResult fetchCategories(const Credentials& creds, ContentTab tab) {
     CategoriesResult result;
-    HttpResponse response = httpGet(buildApiUrl(creds, actionForCategories(tab)));
+    HttpResponse response = httpGetCatalog(buildApiUrl(creds, actionForCategories(tab)));
     if (!response.ok) {
         result.error = !response.error.empty() ? response.error : "Erro ao carregar categorias";
         return result;
@@ -77,6 +171,7 @@ CategoriesResult fetchCategories(const Credentials& creds, ContentTab tab) {
             return result;
         }
         for (const auto& entry : data) {
+            if (!entry.is_object()) continue;  // um item inválido não descarta a lista
             Category category;
             category.id = jsonToString(entry.value("category_id", nlohmann::json("")));
             category.name = stripEmoji(jsonToString(entry.value("category_name", nlohmann::json(""))));
@@ -95,65 +190,43 @@ ItemsResult fetchItems(const Credentials& creds, ContentTab tab, const std::stri
     std::vector<std::pair<std::string, std::string>> extra;
     if (!categoryId.empty()) extra.push_back({"category_id", categoryId});
 
-    HttpResponse response = httpGet(buildApiUrl(creds, actionForItems(tab), extra));
+    HttpResponse response = httpGetCatalog(buildApiUrl(creds, actionForItems(tab), extra));
     if (!response.ok) {
         result.error = !response.error.empty() ? response.error : "Erro ao carregar conteúdo";
         return result;
     }
 
     try {
-        nlohmann::json data = nlohmann::json::parse(response.body);
-        if (!data.is_array()) {
+        ItemsReader reader(tab, categories, result.items);
+        if (!nlohmann::json::sax_parse(response.body, &reader) || !reader.isArray()) {
+            result.items.clear();
             result.error = "Resposta inválida do servidor";
             return result;
         }
-        for (const auto& entry : data) {
-            CatalogItem item;
-            std::string entryCategoryId = jsonToString(entry.value("category_id", nlohmann::json("")));
-            item.categoryId = entryCategoryId;
-            item.categoryName = categoryNameFor(categories, entryCategoryId);
-            item.name = stripEmoji(jsonToString(entry.value("name", nlohmann::json(""))));
-            if (item.name.empty()) item.name = "Sem nome";
-
-            if (tab == ContentTab::Live) {
-                item.kind = ContentKind::Live;
-                item.streamId = jsonToLong(entry.value("stream_id", nlohmann::json(0)));
-                item.id = "live-" + std::to_string(item.streamId);
-                item.logo = jsonToString(entry.value("stream_icon", nlohmann::json("")));
-                item.containerExtension = jsonToString(entry.value("container_extension", nlohmann::json("")));
-                if (item.containerExtension.empty()) item.containerExtension = "ts";
-            } else if (tab == ContentTab::Vod) {
-                item.kind = ContentKind::Vod;
-                item.streamId = jsonToLong(entry.value("stream_id", nlohmann::json(0)));
-                item.id = "vod-" + std::to_string(item.streamId);
-                item.logo = jsonToString(entry.value("stream_icon", nlohmann::json("")));
-                item.containerExtension = jsonToString(entry.value("container_extension", nlohmann::json("")));
-                if (item.containerExtension.empty()) item.containerExtension = "mp4";
-            } else {
-                item.kind = ContentKind::Series;
-                item.streamId = jsonToLong(entry.value("series_id", nlohmann::json(0)));
-                item.id = "series-" + std::to_string(item.streamId);
-                item.logo = jsonToString(entry.value("cover", nlohmann::json("")));
-            }
-
-            result.items.push_back(std::move(item));
-        }
         result.ok = true;
     } catch (const nlohmann::json::exception&) {
+        result.items.clear();
         result.error = "Resposta inválida do servidor";
+    } catch (const std::bad_alloc&) {
+        result.items.clear();
+        result.error = "Memória insuficiente. Abra o Homebrew Launcher segurando R sobre um jogo.";
     }
     return result;
 }
 
 M3uCatalogResult fetchM3uCatalog(const std::string& m3uUrl) {
     M3uCatalogResult result;
-    HttpResponse response = httpGet(m3uUrl);
+    HttpResponse response = httpGetCatalog(m3uUrl);
     if (!response.ok) {
         result.error = !response.error.empty() ? response.error : "Erro ao carregar playlist M3U";
         return result;
     }
-    result.categories = parseM3u(response.body);
-    result.ok = true;
+    try {
+        result.categories = parseM3u(response.body);
+        result.ok = true;
+    } catch (const std::bad_alloc&) {
+        result.error = "Playlist grande demais para a memória disponível";
+    }
     return result;
 }
 

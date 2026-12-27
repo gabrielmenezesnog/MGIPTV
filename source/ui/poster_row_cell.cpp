@@ -6,6 +6,7 @@
 
 #include "data/http_client.hpp"
 #include "data/storage.hpp"
+#include "data/task_queue.hpp"
 
 namespace {
 // 10px de padding na coluna (setado em CatalogContentView) + 4 colunas + 5px
@@ -27,6 +28,8 @@ constexpr float kProgressBarHeight = 4;
 // rebaixar a mesma imagem ao rolar a tela pra frente e voltar.
 std::mutex imageCacheMutex;
 std::unordered_map<std::string, std::string> imageBytesCache;
+size_t imageCacheBytes = 0;
+constexpr size_t kMaxImageCacheBytes = 24 * 1024 * 1024;
 }  // namespace
 
 PosterRowCell::PosterRowCell() {
@@ -226,11 +229,21 @@ void PosterRowCell::setItems(const std::vector<iptv::CatalogItem>& itemsInRow,
                         return;
                     }
                 }
-                brls::async([url, finish]() {
+                iptv::runImage([url, finish](bool cancelled) {
+                    if (cancelled) {
+                        finish("", 0);
+                        return;
+                    }
                     iptv::HttpResponse response = iptv::httpGetWithTimeout(url, 6L);
                     if (response.ok) {
                         std::lock_guard<std::mutex> lock(imageCacheMutex);
-                        imageBytesCache[url] = response.body;
+                        if (imageCacheBytes + response.body.size() > kMaxImageCacheBytes) {
+                            imageBytesCache.clear();
+                            imageCacheBytes = 0;
+                        }
+                        if (imageBytesCache.emplace(url, response.body).second) {
+                            imageCacheBytes += response.body.size();
+                        }
                     }
                     finish(response.body, response.ok ? response.body.size() : 0);
                 });

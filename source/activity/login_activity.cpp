@@ -2,6 +2,7 @@
 
 #include "activity/catalog_activity.hpp"
 #include "data/auth_repository.hpp"
+#include "data/task_queue.hpp"
 
 namespace {
 const std::vector<std::string> kFormModeOptions = {"Automático", "Xtream", "M3U direto"};
@@ -21,6 +22,10 @@ LoginActivity::LoginActivity(std::optional<iptv::StoredAuth> prefill) {
     serverUrl = prefill->credentials.serverUrl;
     username = prefill->credentials.username;
     password = prefill->credentials.password;
+}
+
+LoginActivity::~LoginActivity() {
+    *alive = false;
 }
 
 void LoginActivity::onContentAvailable() {
@@ -80,6 +85,7 @@ void LoginActivity::showError(const std::string& message) {
 void LoginActivity::setBusy(bool nextBusy) {
     busy = nextBusy;
     loginButton->setState(nextBusy ? brls::ButtonState::DISABLED : brls::ButtonState::ENABLED);
+    loginButton->setText(nextBusy ? "Conectando..." : "Entrar");
 }
 
 void LoginActivity::submitLogin() {
@@ -103,9 +109,16 @@ void LoginActivity::submitLogin() {
             break;
     }
 
-    brls::async([this, input]() {
-        iptv::LoginOutcome outcome = iptv::performLogin(input);
-        brls::sync([this, outcome]() {
+    auto aliveFlag = alive;
+    iptv::runData([this, aliveFlag, input]() {
+        iptv::LoginOutcome outcome;
+        try {
+            outcome = iptv::performLogin(input);
+        } catch (const std::exception&) {
+            outcome.error = "Resposta inesperada do servidor";
+        }
+        brls::sync([this, aliveFlag, outcome]() {
+            if (!*aliveFlag) return;
             setBusy(false);
             if (!outcome.ok) {
                 showError(outcome.error);

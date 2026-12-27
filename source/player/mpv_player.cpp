@@ -40,6 +40,7 @@ bool MpvPlayer::init() {
     mpv_set_option_string(handle, "osc", "no");
     mpv_set_option_string(handle, "terminal", "no");
     mpv_set_option_string(handle, "keep-open", "yes");
+    mpv_set_option_string(handle, "network-timeout", "30");
 
     if (mpv_initialize(handle) < 0) {
         lastError = "Falha ao inicializar o mpv";

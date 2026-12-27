@@ -38,6 +38,7 @@ class SeriesEpisodesActivity : public brls::Activity {
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     iptv::SeriesInfo info;
 
+    brls::Box* rootBox = nullptr;
     brls::Label* statusLabel = nullptr;
     brls::ProgressSpinner* statusSpinner = nullptr;
     brls::RecyclerFrame* episodesRecycler = nullptr;

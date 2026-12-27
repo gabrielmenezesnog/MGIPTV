@@ -136,7 +136,7 @@ index 3faad3b4..2db155fb 100644
      SocketInitConfig cfg = *(socketGetDefaultInitConfig());
      AppletType at        = appletGetAppletType();
 diff --git a/library/lib/views/recycler.cpp b/library/lib/views/recycler.cpp
-index 8e6acb30..5b3eafab 100644
+index 8e6acb30..40374199 100644
 --- a/library/lib/views/recycler.cpp
 +++ b/library/lib/views/recycler.cpp
 @@ -267,7 +267,12 @@ void RecyclerFrame::reloadData()
@@ -153,7 +153,17 @@ index 8e6acb30..5b3eafab 100644
      }
  }
  
-@@ -320,6 +325,16 @@ void RecyclerFrame::selectRowAt(IndexPath indexPath, bool animated)
+@@ -313,13 +318,24 @@ void RecyclerFrame::selectRowAt(IndexPath indexPath, bool animated)
+     for (size_t j = 0; j < indexPath.section; j++)
+         for (int i = -1; i < (dataSource->numberOfRows(this, j)); i++)
+         {
+-            offset += this->cacheFramesData[count++].height;
++            if (count < this->cacheFramesData.size())
++                offset += this->cacheFramesData[count++].height;
+         }
+ 
+-    for (int i = -1; i <= indexPath.row; i++)
++    for (int i = -1; i <= indexPath.row && count < this->cacheFramesData.size(); i++)
          offset += this->cacheFramesData[count++].height;
  
      offset -= this->getHeight() / 2;
@@ -170,7 +180,7 @@ index 8e6acb30..5b3eafab 100644
      this->setContentOffsetY(offset, animated);
      this->cellsRecyclingLoop();
  
-@@ -368,15 +383,18 @@ void RecyclerFrame::cacheCellFrames()
+@@ -368,15 +384,18 @@ void RecyclerFrame::cacheCellFrames()
  
  bool RecyclerFrame::checkWidth()
  {

@@ -17,6 +17,10 @@ struct HttpResponse {
 };
 
 HttpResponse httpGet(const std::string& url);
+// Para catálogos inteiros, que passam de 40 MB em provedores grandes: sem
+// limite total curto, só desiste se a transferência parar.
+HttpResponse httpGetCatalog(const std::string& url);
+
 HttpResponse httpPostJson(const std::string& url, const std::string& jsonBody);
 
 // Mesma coisa que `httpGet`, mas com timeout configurável — usado pra

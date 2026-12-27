@@ -21,6 +21,11 @@ LoginOutcome performLogin(const LoginInput& input) {
     credentials.username = trim(input.username);
     credentials.password = trim(input.password);
 
+    if (credentials.serverUrl.empty()) {
+        outcome.error = "Informe a URL do servidor";
+        return outcome;
+    }
+
     if (input.formMode == LoginFormMode::M3uDirect) {
         LoginResult result = verifyM3uUrl(credentials.serverUrl);
         if (!result.ok) {

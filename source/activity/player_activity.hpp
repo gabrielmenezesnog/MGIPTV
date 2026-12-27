@@ -62,6 +62,9 @@ class PlayerActivity : public brls::Activity {
     brls::ProgressSpinner* loadingSpinner = nullptr;
     brls::Label* errorLabel = nullptr;
     bool playbackStarted = false;
+    // Invalidam respostas/temporizadores do canal anterior ao zapear.
+    unsigned playbackGeneration = 0;
+    unsigned epgRequest = 0;
     std::string lastPlaybackUrl;
     // >0 enquanto uma retomada está pendente — só aplicada (via seek, não
     // via abrir o arquivo já numa posição) quando o vídeo realmente começa
@@ -74,6 +77,7 @@ class PlayerActivity : public brls::Activity {
 
     void promptResumeIfNeeded();
     void playCurrentItem(double startSeconds);
+    void showPlaybackError(const std::string& message);
     void loadEpg();
     void populateEpgList();
     void changeChannel(int step);

@@ -35,13 +35,13 @@ endif ()
 # toolchain (precisa vir antes do project())
 include(${BOREALIS_LIBRARY}/cmake/toolchain.cmake)
 
-project(IptvPlayerSwitch)
+project(MGIPTV)
 set(VERSION_MAJOR "1")
-set(VERSION_MINOR "0")
-set(VERSION_ALTER "8")
+set(VERSION_MINOR "1")
+set(VERSION_ALTER "0")
 set(VERSION_BUILD "0")
-set(PROJECT_AUTHOR "gomprime")
-set(PACKAGE_NAME "com.iptvplayer.switch")
+set(PROJECT_AUTHOR "gabrielmenezesnog")
+set(PACKAGE_NAME "com.mgiptv.switch")
 
 # Mesmo logo dos outros clientes do projeto (o hbmenu exige JPEG 256x256).
 set(PROJECT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/icon.jpg)
@@ -116,7 +116,7 @@ if (PLATFORM_DESKTOP)
     )
 elseif (PLATFORM_SWITCH)
     add_custom_target(${PROJECT_NAME}.nro DEPENDS ${PROJECT_NAME}
-        COMMAND ${NX_NACPTOOL_EXE} --create "IPTV Player" "${PROJECT_AUTHOR}" "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_ALTER}" ${PROJECT_NAME}.nacp
+        COMMAND ${NX_NACPTOOL_EXE} --create "MGIPTV" "${PROJECT_AUTHOR}" "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_ALTER}" ${PROJECT_NAME}.nacp
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${PROJECT_RESOURCES} ${CMAKE_BINARY_DIR}/resources
         COMMAND ${NX_ELF2NRO_EXE} ${PROJECT_NAME}.elf ${PROJECT_NAME}.nro --icon=${PROJECT_ICON} --nacp=${PROJECT_NAME}.nacp --romfsdir=${CMAKE_BINARY_DIR}/resources
     )

@@ -2,11 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cctype>
 #include <ctime>
 #include <iomanip>
 #include <sstream>
 
+#include "data/text_utils.hpp"
 #include "ui/list_cell.hpp"
 
 LocalListContentView::LocalListContentView(std::vector<iptv::FavoriteItem> items,
@@ -29,7 +29,7 @@ LocalListContentView::LocalListContentView(std::vector<iptv::FavoriteItem> items
     headerBox->setAlignItems(brls::AlignItems::CENTER);
     headerBox->setPadding(0, 20, 0, 20);
 
-    brls::InputCell* searchCell = new brls::InputCell();
+    searchCell = new brls::InputCell();
     searchCell->init("Buscar", "", [this](std::string text) { onSearchChanged(text); }, "Nome do item salvo");
     searchCell->setGrow(1.0f);
     headerBox->addView(searchCell);
@@ -106,7 +106,8 @@ void LocalListContentView::draw(NVGcontext* vg, float x, float y, float width, f
     // o fluxo das listas que funcionam.
     if (!initialReloadDone && recycler) {
         initialReloadDone = true;
-        recycler->reloadData();
+        // Recarrega a lista e a mensagem de vazio já com o layout pronto.
+        applySearchFilter();
     }
     brls::Box::draw(vg, x, y, width, height, style, ctx);
 }
@@ -119,7 +120,9 @@ void LocalListContentView::openSearch() {
 void LocalListContentView::updateClock() {
     auto timeNow = std::chrono::system_clock::now();
     auto inTimeT = std::chrono::system_clock::to_time_t(timeNow);
-    auto tm = *std::localtime(&inTimeT);
+    std::tm* local = std::localtime(&inTimeT);
+    if (!local) return;
+    auto tm = *local;
 
     std::stringstream ss;
     ss << std::put_time(&tm, "%H:%M");
@@ -140,17 +143,14 @@ void LocalListContentView::onSearchChanged(const std::string& query) {
 }
 
 void LocalListContentView::applySearchFilter() {
-    std::string query = searchQuery;
-    std::transform(query.begin(), query.end(), query.begin(), [](unsigned char c) { return std::tolower(c); });
+    iptv::SearchQuery query(searchQuery);
 
     if (query.empty()) {
         displayedItems = allItems;
     } else {
         displayedItems.clear();
         for (const auto& item : allItems) {
-            std::string name = item.name;
-            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-            if (name.find(query) != std::string::npos) displayedItems.push_back(item);
+            if (query.score(item.name) >= 0) displayedItems.push_back(item);
         }
     }
 
@@ -195,7 +195,8 @@ float LocalListContentView::ItemsDataSource::heightForHeader(brls::RecyclerFrame
 brls::RecyclerCell* LocalListContentView::ItemsDataSource::cellForRow(brls::RecyclerFrame* recycler,
                                                                        brls::IndexPath index) {
     ListCell* cell = (ListCell*)recycler->dequeueReusableCell("Cell");
-    cell->title->setText(owner->displayedItems[index.row].name);
+    bool valid = index.row >= 0 && static_cast<size_t>(index.row) < owner->displayedItems.size();
+    cell->title->setText(valid ? owner->displayedItems[index.row].name : "");
     // Altura explícita (bate com estimatedRowHeight): o XML da célula usa
     // height=auto, e nesta lista a resolução automática do Yoga esticava o
     // frame da célula — o retângulo de foco saía gigante.
@@ -216,6 +217,12 @@ void LocalListContentView::handleRemove(const std::string& id) {
     // Reaproveita o filtro atual: refaz displayedItems + reloadData + status
     // (inclusive a mensagem de lista vazia se esse era o último item).
     applySearchFilter();
+    // A célula focada acabou de ser reciclada: devolve o foco a algo visível.
+    if (displayedItems.empty()) {
+        brls::Application::giveFocus(searchCell);
+    } else {
+        brls::Application::giveFocus(recycler);
+    }
 }
 
 void LocalListContentView::ItemsDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath index) {

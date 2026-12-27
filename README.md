@@ -1,4 +1,10 @@
-# IPTV Player para Nintendo Switch
+![MGIPTV](art/cover.png)
+
+# MGIPTV
+
+> Fork de [gomprime/switchiptv](https://github.com/gomprime/switchiptv) (IPTV Player,
+> de GomGeek), sob GPLv3. Modificado em 27/12/2026: novo nome, arte, pasta de dados
+> (`/switch/mgiptv/`), atualizador apontando para este repositório e build automático.
 
 Player de IPTV homebrew para Nintendo Switch (Atmosphère/hbmenu), escrito em
 C++ com [borealis](https://github.com/dragonflylee/borealis) (UI nativa com
@@ -11,15 +17,32 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - Player com EPG (programação) nos canais ao vivo, zapping com Cima/Baixo,
   pausa/seek em filmes e episódios, barra de progresso
 - Retomada de reprodução ("Continuar de onde parou" / "Do início")
-- Busca global (botão R)
+- Busca global (botão R) com resultados em abas (Ao Vivo, Filmes, Séries),
+  ignorando maiúsculas, acentos e pontuação; L/R trocam de aba, Y faz nova busca
 - Favoritos e histórico — armazenados **somente no cartão SD** (nenhum dado
   sai do console)
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.1.0
+
+- **Busca consertada:** o catálogo inteiro era baixado com limite de 15 s e a
+  falha aparecia como "nenhum resultado". Agora usa gzip, leitura em fluxo e
+  mostra o erro quando houver.
+- **Carregamento infinito** ao voltar ao menu
+  ([issue #1 do original](https://github.com/gomprime/switchiptv/issues/1)): as
+  listas não esperam mais a fila de pôsteres.
+- **Console entrando em repouso** durante o vídeo
+  ([issue #2 do original](https://github.com/gomprime/switchiptv/issues/2)).
+- Estados de carregamento e erro, confirmação antes de sair da conta e proteção
+  contra resposta inválida do servidor e arquivo local corrompido.
+
+Testado em build de desktop (Linux) e compilado para Switch; o comportamento no
+console ainda precisa de confirmação em aparelho real.
+
 ## Instalação
 
-1. Baixe o `IptvPlayerSwitch.nro` da página de releases.
+1. Baixe o `MGIPTV.nro` da [página de releases](https://github.com/gabrielmenezesnog/MGIPTV/releases/latest).
 2. Copie para a pasta `/switch/` do cartão SD.
 3. Abra pelo Homebrew Launcher.
 
@@ -31,19 +54,29 @@ portlibs de Switch (`switch-curl`, `switch-libmpv`, `switch-ffmpeg`,
 
 ```bash
 git clone --recursive <url-deste-repo>
-cd switchplayer
+cd MGIPTV
 
 # Aplica os ajustes locais na borealis (correções de fonte/estilo e APIs
 # extras de TabFrame/Recycler que o app usa — ver patches/)
 git -C library/borealis apply ../../patches/borealis-iptv.patch
 
 cmake -S . -B build-switch -G Ninja -DPLATFORM_SWITCH=ON
-cmake --build build-switch --target IptvPlayerSwitch.nro
+cmake --build build-switch --target MGIPTV.nro
 ```
 
-O `.nro` sai em `build-switch/IptvPlayerSwitch.nro`. Para testar sem trocar
-o cartão SD toda hora, use `nxlink -s build-switch/IptvPlayerSwitch.nro`
+O `.nro` sai em `build-switch/MGIPTV.nro`. Para testar sem trocar
+o cartão SD toda hora, use `nxlink -s build-switch/MGIPTV.nro`
 com o console no menu do hbmenu segurando Y.
+
+## Publicando uma release
+
+Atualize a versão no `CMakeLists.txt` e envie uma tag igual a ela:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+O GitHub Actions compila o `.nro` e publica a release.
 
 ## Aviso
 

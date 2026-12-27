@@ -112,14 +112,14 @@ LoginResult xtreamLogin(const Credentials& creds) {
     }
 
     auto userInfo = data.find("user_info");
-    if (userInfo == data.end()) {
+    if (userInfo == data.end() || !userInfo->is_object()) {
         result.error = "Login Xtream inválido";
         return result;
     }
 
     // `auth` pode vir como número ou string dependendo do provedor.
     int auth = 0;
-    const auto& authField = (*userInfo)["auth"];
+    const nlohmann::json authField = userInfo->value("auth", nlohmann::json(0));
     if (authField.is_number()) {
         auth = authField.get<int>();
     } else if (authField.is_string()) {
@@ -262,6 +262,7 @@ SeriesInfoResult getSeriesInfo(const Credentials& creds, long seriesId) {
 
                 std::vector<Episode> episodes;
                 for (const auto& epJson : episodesJson) {
+                    if (!epJson.is_object()) continue;
                     Episode ep;
                     ep.id = jsonFieldToString(epJson, "id");
                     ep.title = jsonFieldToString(epJson, "title");

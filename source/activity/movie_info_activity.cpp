@@ -3,6 +3,7 @@
 #include "activity/player_activity.hpp"
 #include "data/http_client.hpp"
 #include "data/storage.hpp"
+#include "data/task_queue.hpp"
 #include "data/xtream_client.hpp"
 
 namespace {
@@ -119,7 +120,11 @@ void MovieInfoActivity::loadPoster() {
     posterFallback->setVisibility(brls::Visibility::GONE);
     std::string url = item.logo;
     posterImage->setImageAsync([url](std::function<void(const std::string&, size_t)> finish) {
-        brls::async([url, finish]() {
+        iptv::runImage([url, finish](bool cancelled) {
+            if (cancelled) {
+                finish("", 0);
+                return;
+            }
             iptv::HttpResponse response = iptv::httpGetWithTimeout(url, 6L);
             finish(response.body, response.ok ? response.body.size() : 0);
         });
@@ -136,7 +141,7 @@ void MovieInfoActivity::loadInfo() {
     auto aliveFlag = alive;
     iptv::Credentials creds = auth.credentials;
     long vodId = item.streamId;
-    brls::async([this, aliveFlag, creds, vodId]() {
+    iptv::runData([this, aliveFlag, creds, vodId]() {
         iptv::VodInfoResult result = iptv::getVodInfo(creds, vodId);
         brls::sync([this, aliveFlag, result]() {
             if (!*aliveFlag) return;

@@ -62,6 +62,9 @@ class CatalogContentView : public brls::Box {
     std::vector<iptv::Category> categories;
     std::vector<iptv::CatalogItem> items;
     std::vector<iptv::M3uCategory> m3uCache;
+    // Resposta de uma categoria antiga que chega atrasada é descartada.
+    unsigned itemsRequest = 0;
+    bool surpriseLoading = false;
 
     // "Surpreenda-me" (só aba Filmes, modo Xtream) — sorteia entre TODOS os
     // filmes (não só a categoria selecionada). `kSectionCount`/`allByTab`

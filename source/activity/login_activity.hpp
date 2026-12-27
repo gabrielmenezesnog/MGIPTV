@@ -1,6 +1,7 @@
 #pragma once
 
 #include <borealis.hpp>
+#include <memory>
 
 #include "data/storage.hpp"
 
@@ -12,6 +13,7 @@ class LoginActivity : public brls::Activity {
     // recuperar as credenciais depois, digitar tudo de novo do zero seria
     // bem chato) — sem credenciais salvas, os campos começam vazios.
     explicit LoginActivity(std::optional<iptv::StoredAuth> prefill = std::nullopt);
+    ~LoginActivity() override;
 
     CONTENT_FROM_XML_RES("activity/login.xml");
 
@@ -30,6 +32,7 @@ class LoginActivity : public brls::Activity {
     std::string username;
     std::string password;
     bool busy = false;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
     void submitLogin();
     void showError(const std::string& message);

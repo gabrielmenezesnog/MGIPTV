@@ -11,16 +11,16 @@ namespace iptv {
 namespace {
 
 #ifdef __SWITCH__
-const char* kDataPath = "sdmc:/switch/iptv-player/data.json";
+const char* kDataPath = "sdmc:/switch/mgiptv/data.json";
 
 void ensureDataDir() {
     mkdir("sdmc:/switch", 0777);
-    mkdir("sdmc:/switch/iptv-player", 0777);
+    mkdir("sdmc:/switch/mgiptv", 0777);
 }
 #else
 // Build de Desktop (iteração rápida, sem precisar do Switch toda hora) —
 // grava ao lado do executável, sem depender de cartão SD nenhum.
-const char* kDataPath = "iptv-player-data.json";
+const char* kDataPath = "mgiptv-data.json";
 
 void ensureDataDir() {}
 #endif
@@ -45,6 +45,8 @@ std::string readFile(const char* path) {
 // já que não temos algo como localStorage aqui.
 nlohmann::json loadRoot() {
     std::string raw = readFile(kDataPath);
+    // Gravação interrompida entre o remove e o rename: recupera o temporário.
+    if (raw.empty()) raw = readFile((std::string(kDataPath) + ".tmp").c_str());
     if (raw.empty()) return nlohmann::json::object();
     try {
         nlohmann::json root = nlohmann::json::parse(raw);
@@ -57,19 +59,27 @@ nlohmann::json loadRoot() {
 
 void saveRoot(const nlohmann::json& root) {
     ensureDataDir();
-    FILE* file = fopen(kDataPath, "wb");
+    // Grava num temporário e só então troca: desligar o console no meio não
+    // corrompe favoritos/histórico. `replace` evita exceção com nomes em
+    // UTF-8 inválido vindos do provedor.
+    std::string tempPath = std::string(kDataPath) + ".tmp";
+    FILE* file = fopen(tempPath.c_str(), "wb");
     if (!file) {
         // stdout/stderr chegam no console do nxlink — sem isso uma falha de
         // escrita no SD passaria batida e o usuário só veria "não salvou".
-        printf("[storage] ERRO: fopen falhou ao salvar %s\n", kDataPath);
+        printf("[storage] ERRO: fopen falhou ao salvar %s\n", tempPath.c_str());
         return;
     }
-    std::string dumped = root.dump();
+    std::string dumped = root.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     size_t written = fwrite(dumped.data(), 1, dumped.size(), file);
-    fclose(file);
-    if (written != dumped.size()) {
+    bool closed = fclose(file) == 0;
+    if (written != dumped.size() || !closed) {
         printf("[storage] ERRO: escrita parcial (%zu de %zu bytes)\n", written, dumped.size());
+        remove(tempPath.c_str());
+        return;
     }
+    remove(kDataPath);
+    rename(tempPath.c_str(), kDataPath);
 }
 
 std::string kindToString(ContentKind kind) {
@@ -161,15 +171,22 @@ std::optional<StoredAuth> loadAuth() {
     if (it == root.end() || !it->is_object()) return std::nullopt;
     const nlohmann::json& j = *it;
 
-    if (!j.contains("mode") || !j.contains("credentials")) return std::nullopt;
+    if (!j.contains("mode") || !j["mode"].is_string() || !j.contains("credentials") ||
+        !j["credentials"].is_object()) {
+        return std::nullopt;
+    }
 
     StoredAuth auth;
     auth.mode = j["mode"].get<std::string>() == "m3u" ? AuthMode::M3u : AuthMode::Xtream;
     const auto& creds = j["credentials"];
-    auth.credentials.serverUrl = creds.value("serverUrl", "");
-    auth.credentials.username = creds.value("username", "");
-    auth.credentials.password = creds.value("password", "");
-    auth.m3uUrl = j.value("m3uUrl", "");
+    try {
+        auth.credentials.serverUrl = creds.value("serverUrl", "");
+        auth.credentials.username = creds.value("username", "");
+        auth.credentials.password = creds.value("password", "");
+        auth.m3uUrl = j.value("m3uUrl", "");
+    } catch (const nlohmann::json::exception&) {
+        return std::nullopt;
+    }
     return auth;
 }
 
@@ -212,7 +229,11 @@ std::vector<FavoriteItem> loadFavorites() {
     auto it = root.find("favorites");
     if (it == root.end() || !it->is_array()) return result;
     for (const auto& entry : *it) {
-        result.push_back(favoriteItemFromJson(entry));
+        try {
+            result.push_back(favoriteItemFromJson(entry));
+        } catch (const nlohmann::json::exception&) {
+            // entrada corrompida: ignora só ela
+        }
     }
     return result;
 }
@@ -248,7 +269,11 @@ std::vector<HistoryEntry> loadHistory() {
     auto it = root.find("history");
     if (it == root.end() || !it->is_array()) return result;
     for (const auto& entry : *it) {
-        result.push_back(historyEntryFromJson(entry));
+        try {
+            result.push_back(historyEntryFromJson(entry));
+        } catch (const nlohmann::json::exception&) {
+            // entrada corrompida: ignora só ela
+        }
     }
     return result;
 }

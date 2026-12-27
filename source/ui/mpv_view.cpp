@@ -159,7 +159,9 @@ void MpvView::draw(NVGcontext* vg, float x, float y, float width, float height, 
             lastProgressReportTime = now;
             double position = mpvPlayer.getPositionSeconds();
             double duration = mpvPlayer.getDurationSeconds();
-            if (position >= 0 && duration > 0) onProgress(position, duration);
+            // Canal ao vivo pode não ter duração; basta a posição para saber
+            // que está tocando.
+            if (position >= 0) onProgress(position, duration > 0 ? duration : 0);
         }
     }
 }

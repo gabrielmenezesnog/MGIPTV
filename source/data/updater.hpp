@@ -7,7 +7,7 @@ namespace iptv {
 
 // Chamado uma vez em main(), com argv[0] — no Switch, o hbloader passa aí o
 // caminho absoluto do próprio .nro em execução (ex.:
-// "sdmc:/switch/switchiptv/switchiptv.nro"). É o alvo que o instalador
+// "sdmc:/switch/MGIPTV.nro"). É o alvo que o instalador
 // sobrescreve — sem isso setado, downloadAndInstall() falha (não dá pra
 // supor um caminho fixo: o usuário pode ter instalado em qualquer pasta
 // dentro de /switch/).
@@ -21,7 +21,7 @@ struct UpdateCheckResult {
     std::string error;
 };
 
-// Consulta a última release pública em github.com/gomprime/switchiptv e
+// Consulta a última release pública em github.com/gabrielmenezesnog/MGIPTV e
 // compara a tag com APP_VERSION (definido no CMakeLists). Síncrono — chamar
 // de dentro de brls::async(), igual todo outro acesso de rede do app.
 UpdateCheckResult checkForUpdate();

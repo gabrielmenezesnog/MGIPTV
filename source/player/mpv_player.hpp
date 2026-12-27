@@ -20,6 +20,7 @@ class MpvPlayer {
     MpvPlayer& operator=(const MpvPlayer&) = delete;
 
     bool init();
+    bool isReady() const { return handle != nullptr && renderContext != nullptr; }
     // `startSeconds > 0` retoma de um ponto específico (porte da retomada
     // de progresso do `storage.ts`) — usa a opção `start=` do próprio mpv,
     // aplicada só a esse loadfile, em vez de carregar e dar seek depois.

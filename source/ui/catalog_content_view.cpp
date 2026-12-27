@@ -7,6 +7,7 @@
 #include <random>
 #include <sstream>
 
+#include "data/task_queue.hpp"
 #include "data/xtream_client.hpp"
 #include "ui/list_cell.hpp"
 #include "ui/poster_row_cell.hpp"
@@ -36,7 +37,7 @@ CatalogContentView::CatalogContentView(iptv::StoredAuth auth, iptv::ContentTab t
     logo->setWidth(brls::View::AUTO);
     logo->setHeight(40);
     logo->setMarginRight(16);
-    logo->setImageFromRes("img/logo_switch.png");
+    logo->setImageFromRes("img/logo_header.png");
     headerBox->addView(logo);
 
     // "Surpreenda-me": só faz sentido na aba Filmes, sorteando entre todos
@@ -163,7 +164,9 @@ void CatalogContentView::draw(NVGcontext* vg, float x, float y, float width, flo
 void CatalogContentView::updateClock() {
     auto timeNow = std::chrono::system_clock::now();
     auto inTimeT = std::chrono::system_clock::to_time_t(timeNow);
-    auto tm = *std::localtime(&inTimeT);
+    std::tm* local = std::localtime(&inTimeT);
+    if (!local) return;
+    auto tm = *local;
 
     std::stringstream ss;
     ss << std::put_time(&tm, "%H:%M");
@@ -191,7 +194,7 @@ void CatalogContentView::loadCategories() {
     if (isM3u) {
         std::string m3uUrl = auth.m3uUrl;
         ASYNC_RETAIN
-        brls::async([ASYNC_TOKEN, m3uUrl]() {
+        iptv::runData([ASYNC_TOKEN, m3uUrl]() {
             iptv::M3uCatalogResult result = iptv::fetchM3uCatalog(m3uUrl);
             brls::sync([ASYNC_TOKEN, result]() {
                 ASYNC_RELEASE
@@ -216,14 +219,14 @@ void CatalogContentView::loadCategories() {
     iptv::Credentials creds = auth.credentials;
     iptv::ContentTab contentTab = tab;
     ASYNC_RETAIN
-    brls::async([ASYNC_TOKEN, creds, contentTab]() {
+    iptv::runData([ASYNC_TOKEN, creds, contentTab]() {
         iptv::CategoriesResult result = iptv::fetchCategories(creds, contentTab);
         brls::sync([ASYNC_TOKEN, result]() {
             ASYNC_RELEASE
             categoriesSpinner->setVisibility(brls::Visibility::GONE);
             if (!result.ok) {
-                categoriesStatusLabel->setText(result.error);
-                setItemsStatus(result.error);
+                categoriesStatusLabel->setText("Falhou");
+                setItemsStatus(result.error + " (troque de aba para tentar de novo)");
                 return;
             }
             categoriesStatusLabel->setVisibility(brls::Visibility::GONE);
@@ -252,17 +255,23 @@ void CatalogContentView::selectCategory(size_t index) {
         return;
     }
 
+    // Esvazia a grade: itens da categoria anterior não ficam clicáveis
+    // enquanto a nova carrega.
+    items.clear();
+    itemsRecycler->reloadData();
     setItemsStatus("Carregando...", true);
+    unsigned request = ++itemsRequest;
     iptv::Credentials creds = auth.credentials;
     iptv::ContentTab contentTab = tab;
     std::vector<iptv::Category> categoriesCopy = categories;
     ASYNC_RETAIN
-    brls::async([ASYNC_TOKEN, creds, contentTab, categoryId, categoriesCopy]() {
+    iptv::runData([ASYNC_TOKEN, creds, contentTab, categoryId, categoriesCopy, request]() {
         iptv::ItemsResult result = iptv::fetchItems(creds, contentTab, categoryId, categoriesCopy);
-        brls::sync([ASYNC_TOKEN, result]() {
+        brls::sync([ASYNC_TOKEN, result, request]() {
             ASYNC_RELEASE
+            if (request != itemsRequest) return;
             if (!result.ok) {
-                setItemsStatus(result.error);
+                setItemsStatus(result.error + " (selecione a categoria para tentar de novo)");
                 return;
             }
             items = result.items;
@@ -279,19 +288,28 @@ void CatalogContentView::pickSurpriseVod() {
         return;
     }
 
+    if (surpriseLoading) return;
+    surpriseLoading = true;
     setItemsStatus("Sorteando...", true);
     iptv::Credentials creds = auth.credentials;
     ASYNC_RETAIN
-    brls::async([ASYNC_TOKEN, creds, vodIndex]() {
+    iptv::runData([ASYNC_TOKEN, creds, vodIndex]() {
         iptv::ItemsResult result = iptv::fetchItems(creds, iptv::ContentTab::Vod, "", {});
         brls::sync([ASYNC_TOKEN, result, vodIndex]() {
             ASYNC_RELEASE
+            surpriseLoading = false;
             if (!result.ok) {
                 setItemsStatus(result.error);
                 return;
             }
             allByTab[vodIndex] = result.items;
             allByTabLoaded[vodIndex] = true;
+            // Se o usuário já saiu desta tela, não abre o filme por cima.
+            brls::View* focus = brls::Application::getCurrentFocus();
+            if (!focus || focus->getParentActivity() != this->getParentActivity()) {
+                setItemsStatus("");
+                return;
+            }
             applySurprise();
         });
     });
@@ -319,7 +337,8 @@ int CatalogContentView::CategoriesDataSource::numberOfRows(brls::RecyclerFrame*,
 brls::RecyclerCell* CatalogContentView::CategoriesDataSource::cellForRow(brls::RecyclerFrame* recycler,
                                                                           brls::IndexPath index) {
     ListCell* cell = (ListCell*)recycler->dequeueReusableCell("Cell");
-    cell->title->setText(owner->categories[index.row].name);
+    bool valid = index.row >= 0 && static_cast<size_t>(index.row) < owner->categories.size();
+    cell->title->setText(valid ? owner->categories[index.row].name : "");
     cell->title->setFontSize(16);
     return cell;
 }
@@ -341,6 +360,7 @@ brls::RecyclerCell* CatalogContentView::ItemsDataSource::cellForRow(brls::Recycl
 
     size_t rowStart = static_cast<size_t>(index.row) * PosterRowCell::kColumns;
     size_t rowEnd = std::min(rowStart + PosterRowCell::kColumns, owner->items.size());
+    rowStart = std::min(rowStart, rowEnd);
     std::vector<iptv::CatalogItem> itemsInRow(owner->items.begin() + rowStart, owner->items.begin() + rowEnd);
 
     CatalogContentView* ownerPtr = owner;

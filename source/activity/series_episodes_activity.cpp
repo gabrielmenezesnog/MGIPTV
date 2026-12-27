@@ -2,6 +2,9 @@
 
 #include "activity/player_activity.hpp"
 #include "data/storage.hpp"
+#include "data/task_queue.hpp"
+
+#include <algorithm>
 #include "ui/list_cell.hpp"
 
 SeriesEpisodesActivity::SeriesEpisodesActivity(iptv::StoredAuth auth, iptv::CatalogItem series)
@@ -12,7 +15,9 @@ SeriesEpisodesActivity::~SeriesEpisodesActivity() {
 }
 
 brls::View* SeriesEpisodesActivity::createContentView() {
-    brls::Box* rootBox = new brls::Box();
+    rootBox = new brls::Box();
+    // Focável enquanto carrega (ou em erro), senão o B não funciona.
+    rootBox->setFocusable(true);
     rootBox->setAxis(brls::Axis::COLUMN);
     rootBox->setPadding(30, 60, 30, 60);
 
@@ -64,11 +69,11 @@ brls::View* SeriesEpisodesActivity::createContentView() {
 }
 
 void SeriesEpisodesActivity::onContentAvailable() {
-    episodesRecycler->registerAction("Voltar", brls::BUTTON_B, [](brls::View*) {
+    rootBox->registerAction("Voltar", brls::BUTTON_B, [](brls::View*) {
         brls::Application::popActivity();
         return true;
     });
-    episodesRecycler->registerAction("Favoritar série", brls::BUTTON_Y, [this](brls::View*) {
+    rootBox->registerAction("Favoritar série", brls::BUTTON_Y, [this](brls::View*) {
         iptv::toggleFavorite(iptv::toFavoriteItem(series));
         return true;
     });
@@ -85,7 +90,7 @@ void SeriesEpisodesActivity::loadEpisodes() {
     auto aliveFlag = alive;
     iptv::Credentials creds = auth.credentials;
     long seriesId = series.streamId;
-    brls::async([this, aliveFlag, creds, seriesId]() {
+    iptv::runData([this, aliveFlag, creds, seriesId]() {
         iptv::SeriesInfoResult result = iptv::getSeriesInfo(creds, seriesId);
         brls::sync([this, aliveFlag, result]() {
             if (!*aliveFlag) return;
@@ -96,6 +101,10 @@ void SeriesEpisodesActivity::loadEpisodes() {
                 return;
             }
             info = result.info;
+            auto& seasons = info.episodesBySeason;
+            seasons.erase(std::remove_if(seasons.begin(), seasons.end(),
+                                          [](const auto& season) { return season.second.empty(); }),
+                          seasons.end());
             if (info.episodesBySeason.empty()) {
                 statusLabel->setText("Nenhum episódio encontrado.");
                 return;
@@ -150,7 +159,13 @@ float SeriesEpisodesActivity::EpisodesDataSource::heightForHeader(brls::Recycler
 brls::RecyclerCell* SeriesEpisodesActivity::EpisodesDataSource::cellForRow(brls::RecyclerFrame* recycler,
                                                                             brls::IndexPath index) {
     ListCell* cell = (ListCell*)recycler->dequeueReusableCell("Cell");
-    const iptv::Episode& ep = owner->info.episodesBySeason[index.section].second[index.row];
+    const auto& seasons = owner->info.episodesBySeason;
+    if (index.section < 0 || static_cast<size_t>(index.section) >= seasons.size() || index.row < 0 ||
+        static_cast<size_t>(index.row) >= seasons[index.section].second.size()) {
+        cell->title->setText("");
+        return cell;
+    }
+    const iptv::Episode& ep = seasons[index.section].second[index.row];
     std::string title = std::to_string(ep.episodeNum) + ". " + ep.title;
     // Mesmo id que `playEpisode()` grava no histórico — se existe progresso
     // salvo, o episódio já foi assistido (ao menos iniciado) antes.
@@ -162,6 +177,10 @@ brls::RecyclerCell* SeriesEpisodesActivity::EpisodesDataSource::cellForRow(brls:
 }
 
 void SeriesEpisodesActivity::EpisodesDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath index) {
-    const iptv::Episode& ep = owner->info.episodesBySeason[index.section].second[index.row];
-    owner->playEpisode(ep);
+    const auto& seasons = owner->info.episodesBySeason;
+    if (index.section < 0 || static_cast<size_t>(index.section) >= seasons.size() || index.row < 0 ||
+        static_cast<size_t>(index.row) >= seasons[index.section].second.size()) {
+        return;
+    }
+    owner->playEpisode(seasons[index.section].second[index.row]);
 }

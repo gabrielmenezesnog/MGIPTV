@@ -18,7 +18,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Convenção do hbloader: argv[0] é o caminho absoluto do próprio .nro
-    // em execução (ex.: "sdmc:/switch/switchiptv/switchiptv.nro") — é isso
+    // em execução (ex.: "sdmc:/switch/MGIPTV.nro") — é isso
     // que o atualizador (data/updater.cpp) sobrescreve ao instalar uma
     // versão nova. Em plataformas sem esse argumento (build desktop), fica
     // vazio e o botão de atualizar simplesmente reporta erro.
@@ -39,7 +39,7 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
-    brls::Application::createWindow("IPTV Player");
+    brls::Application::createWindow("MGIPTV");
     brls::Application::getPlatform()->setThemeVariant(brls::ThemeVariant::DARK);
     brls::Application::setGlobalQuit(false);
 

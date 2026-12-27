@@ -1,5 +1,7 @@
 #include "data/text_utils.hpp"
 
+#include <algorithm>
+
 namespace iptv {
 
 namespace {
@@ -55,6 +57,83 @@ std::string stripEmoji(const std::string& input) {
     }
 
     return output;
+}
+
+std::string foldForSearch(const std::string& input) {
+    // Letra base de U+00C0 a U+017F (Latin-1 e Latin Estendido-A).
+    static const char kLatin[] =
+        "aaaaaaaceeeeiiiidnooooo ouuuuytsaaaaaaaceeeeiiiidnooooo ouuuuyty"
+        "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkklllllll"
+        "lllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+
+    std::string out;
+    out.reserve(input.size());
+    bool pendingSpace = false;
+    auto put = [&](char c) {
+        if (pendingSpace && !out.empty()) out.push_back(' ');
+        pendingSpace = false;
+        out.push_back(c);
+    };
+
+    for (size_t i = 0; i < input.size(); i++) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        unsigned char next = i + 1 < input.size() ? static_cast<unsigned char>(input[i + 1]) : 0;
+        bool continuation = next >= 0x80 && next <= 0xBF;
+
+        if (c < 0x80) {
+            if (c >= 'A' && c <= 'Z') put(static_cast<char>(c - 'A' + 'a'));
+            else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) put(static_cast<char>(c));
+            else if (c != '\'') pendingSpace = true;  // pontuação separa palavras; apóstrofo some
+        } else if (c >= 0xC3 && c <= 0xC5 && continuation) {
+            char base = kLatin[(c - 0xC3) * 64 + (next - 0x80)];
+            if (base == ' ') pendingSpace = true;
+            else put(base);
+            i++;
+        } else if ((c == 0xCC && continuation) || (c == 0xCD && next >= 0x80 && next <= 0xAF)) {
+            i++;  // acento combinante (texto decomposto): descarta
+        } else {
+            put(static_cast<char>(c));  // outros alfabetos ficam como estão
+        }
+    }
+    return out;
+}
+
+SearchQuery::SearchQuery(const std::string& text) : folded(foldForSearch(text)) {
+    size_t start = 0;
+    while (start < folded.size()) {
+        size_t end = folded.find(' ', start);
+        if (end == std::string::npos) end = folded.size();
+        words.push_back(folded.substr(start, end - start));
+        start = end + 1;
+    }
+    joined = withoutSpaces(folded);
+}
+
+std::string SearchQuery::withoutSpaces(std::string text) {
+    text.erase(std::remove(text.begin(), text.end(), ' '), text.end());
+    return text;
+}
+
+int SearchQuery::score(const std::string& name) const {
+    if (words.empty()) return -1;
+    std::string target = foldForSearch(name);
+
+    bool allWords = true;
+    for (const auto& word : words) allWords = allWords && target.find(word) != std::string::npos;
+    // "spiderman" também acha "Spider-Man". Só a partir do início de uma
+    // palavra, para não juntar o fim de uma com o começo de outra.
+    if (!allWords) {
+        bool found = false;
+        for (size_t start = 0; !found && start < target.size(); start = target.find(' ', start) + 1) {
+            found = withoutSpaces(target.substr(start)).compare(0, joined.size(), joined) == 0;
+            if (target.find(' ', start) == std::string::npos) break;
+        }
+        if (!found) return -1;
+    }
+
+    if (target.compare(0, folded.size(), folded) == 0) return 0;          // começa com o termo
+    if ((" " + target).find(" " + folded) != std::string::npos) return 1;  // palavra começa com o termo
+    return 2;
 }
 
 }  // namespace iptv

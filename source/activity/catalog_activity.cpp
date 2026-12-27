@@ -9,6 +9,7 @@
 #include "activity/series_episodes_activity.hpp"
 #include "data/catalog_repository.hpp"
 #include "data/storage.hpp"
+#include "data/task_queue.hpp"
 #include "ui/catalog_content_view.hpp"
 #include "ui/local_list_content_view.hpp"
 
@@ -19,15 +20,22 @@ CatalogActivity::~CatalogActivity() {
 }
 
 void CatalogActivity::logout() {
-    // Cópia obrigatória: `Application::clear()` deleta TODAS as Activities
-    // da pilha na hora — inclusive esta — então `this->auth` já não existe
-    // mais na linha seguinte ao clear().
     iptv::StoredAuth authCopy = auth;
-    iptv::clearAuth();
-    brls::Application::clear();
-    // Sem PIN nesta versão, redigitar tudo do zero seria bem chato — leva as
-    // credenciais da sessão que acabou de sair já preenchidas no formulário.
-    brls::Application::pushActivity(new LoginActivity(authCopy));
+    // Um toque acidental no Y não pode derrubar a sessão sem perguntar.
+    brls::Dialog* dialog = new brls::Dialog("Deseja sair da sua conta?");
+    dialog->addButton("Cancelar", [] {});
+    dialog->addButton("Sair", [authCopy] {
+        // `clear()` destrói as telas, inclusive este diálogo; adia para
+        // depois do tratamento do botão terminar.
+        brls::sync([authCopy]() {
+            iptv::clearAuth();
+            brls::Application::clear();
+            // Sem PIN nesta versão, redigitar tudo do zero seria bem chato —
+            // leva as credenciais já preenchidas.
+            brls::Application::pushActivity(new LoginActivity(authCopy));
+        });
+    });
+    dialog->open();
 }
 
 std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> CatalogActivity::buildOnSelect() {
@@ -152,8 +160,8 @@ void CatalogActivity::showAbout() {
 
     brls::Label* text = new brls::Label();
     text->setText(
-        "IPTV Player " APP_VERSION "\n\n"
-        "Desenvolvido por GomGeek com apoio do Claude (Anthropic).\n\n"
+        "MGIPTV " APP_VERSION "\n\n"
+        "Fork do IPTV Player, de GomGeek (GPLv3).\n\n"
         "Agradecimentos: Aurelioeb e CostelaBR.");
     text->setFontSize(brls::Application::getStyle()["brls/dialog/fontSize"]);
     text->setHorizontalAlign(brls::HorizontalAlign::CENTER);
@@ -168,7 +176,7 @@ void CatalogActivity::showAbout() {
 
 void CatalogActivity::checkForUpdates(bool manual) {
     auto aliveFlag = alive;
-    brls::async([this, aliveFlag, manual]() {
+    iptv::runData([this, aliveFlag, manual]() {
         iptv::UpdateCheckResult result = iptv::checkForUpdate();
         brls::sync([this, aliveFlag, manual, result]() {
             if (!*aliveFlag) return;
@@ -261,7 +269,7 @@ void CatalogActivity::performUpdateDownload(const std::string& downloadUrl, cons
     progressDialog->open();
 
     auto aliveFlag = alive;
-    brls::async([this, aliveFlag, downloadUrl, latestVersion, progressDialog, barFill, percentLabel]() {
+    iptv::runData([this, aliveFlag, downloadUrl, latestVersion, progressDialog, barFill, percentLabel]() {
         auto onProgress = [aliveFlag, barFill, percentLabel](double downloaded, double total) {
             if (total <= 0) return;
             float fraction = static_cast<float>(downloaded / total);

@@ -16,13 +16,13 @@ namespace iptv {
 // storage.cpp pros dados do app. Fora do namespace anônimo abaixo de
 // propósito — precisa ser alcançável como `iptv::kPendingUpdateMarkerPath`
 // pela ponte `extern "C"` no fim deste arquivo.
-const char kPendingUpdateMarkerPath[] = "sdmc:/switch/iptv-player/pending_update.txt";
+const char kPendingUpdateMarkerPath[] = "sdmc:/switch/mgiptv/pending_update.txt";
 
 namespace {
 
 std::string g_executablePath;
 
-const char kLatestReleaseUrl[] = "https://api.github.com/repos/gomprime/switchiptv/releases/latest";
+const char kLatestReleaseUrl[] = "https://api.github.com/repos/gabrielmenezesnog/MGIPTV/releases/latest";
 
 // "v1.0.3" -> {1, 0, 3}. Também aceita sem o 'v' — usado tanto pra tag do
 // GitHub quanto pra APP_VERSION (definido no CMakeLists, sem 'v').
@@ -76,7 +76,12 @@ UpdateCheckResult checkForUpdate() {
         return result;
     }
 
-    std::string tagName = data.value("tag_name", "");
+    if (!data.is_object()) {
+        result.error = "Resposta inválida do GitHub";
+        return result;
+    }
+    std::string tagName;
+    if (data.contains("tag_name") && data["tag_name"].is_string()) tagName = data["tag_name"].get<std::string>();
     if (tagName.empty()) {
         result.error = "Release sem versão";
         return result;
@@ -86,6 +91,10 @@ UpdateCheckResult checkForUpdate() {
     auto assetsField = data.find("assets");
     if (assetsField != data.end() && assetsField->is_array()) {
         for (const auto& asset : *assetsField) {
+            if (!asset.is_object() || !asset.contains("name") || !asset["name"].is_string() ||
+                !asset.contains("browser_download_url") || !asset["browser_download_url"].is_string()) {
+                continue;
+            }
             std::string name = asset.value("name", "");
             if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".nro") == 0) {
                 downloadUrl = asset.value("browser_download_url", "");
@@ -119,6 +128,20 @@ UpdateInstallResult downloadAndInstall(const std::string& downloadUrl,
     if (!httpDownloadToFile(downloadUrl, tempPath, downloadError, std::move(onProgress))) {
         remove(tempPath.c_str());
         result.error = downloadError.empty() ? "Falha ao baixar a atualização" : downloadError;
+        return result;
+    }
+
+    // Só aceita um .nro de verdade ("NRO0" no offset 0x10): instalar outra
+    // coisa por cima deixaria o app sem abrir.
+    char magic[4] = {0};
+    FILE* downloaded = fopen(tempPath.c_str(), "rb");
+    bool validNro = downloaded && fseek(downloaded, 0x10, SEEK_SET) == 0 &&
+                    fread(magic, 1, sizeof(magic), downloaded) == sizeof(magic) &&
+                    std::string(magic, sizeof(magic)) == "NRO0";
+    if (downloaded) fclose(downloaded);
+    if (!validNro) {
+        remove(tempPath.c_str());
+        result.error = "O arquivo baixado não é um .nro válido";
         return result;
     }
 

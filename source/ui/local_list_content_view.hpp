@@ -59,6 +59,7 @@ class LocalListContentView : public brls::Box {
     std::string searchQuery;
 
     brls::RecyclerFrame* recycler = nullptr;
+    brls::InputCell* searchCell = nullptr;
     brls::Label* statusLabel = nullptr;
     brls::Label* clockLabel = nullptr;
     std::string lastClockText;

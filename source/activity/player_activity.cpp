@@ -6,6 +6,7 @@
 
 #include "data/storage.hpp"
 #include "data/stream_url.hpp"
+#include "data/task_queue.hpp"
 #include "ui/mpv_view.hpp"
 
 namespace {
@@ -21,9 +22,10 @@ std::string formatEpgTime(const std::string& datetime) {
     // data formatada — mesmo bug corrigido no Android/web.
     bool allDigits = !datetime.empty() && std::all_of(datetime.begin(), datetime.end(), [](unsigned char c) { return std::isdigit(c); });
     if (allDigits) {
+        if (datetime.size() > 12) return datetime;  // não é um timestamp
         time_t epochSeconds = static_cast<time_t>(std::stoll(datetime));
         struct tm tmResult{};
-        localtime_r(&epochSeconds, &tmResult);
+        if (!localtime_r(&epochSeconds, &tmResult)) return datetime;
         char buf[8];
         snprintf(buf, sizeof(buf), "%02d:%02d", tmResult.tm_hour, tmResult.tm_min);
         return std::string(buf);
@@ -53,6 +55,7 @@ PlayerActivity::PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item,
 
 PlayerActivity::~PlayerActivity() {
     *alive = false;
+    brls::Application::getPlatform()->disableScreenDimming(false);
 }
 
 brls::View* PlayerActivity::createContentView() {
@@ -110,14 +113,11 @@ brls::View* PlayerActivity::createContentView() {
         }
         updateTimeLabel(position, duration);
         // Ao vivo não tem "posição" que faça sentido retomar depois.
-        if (item.kind == iptv::ContentKind::Live) return;
+        if (item.kind == iptv::ContentKind::Live || duration <= 0) return;
         iptv::updateProgress(item.id, position, duration);
     });
     mpvView->setOnError([this](const std::string& message) {
-        loadingLabel->setVisibility(brls::Visibility::GONE);
-        loadingSpinner->setVisibility(brls::Visibility::GONE);
-        errorLabel->setText("Erro na reprodução: " + message);
-        errorLabel->setVisibility(brls::Visibility::VISIBLE);
+        showPlaybackError("Erro na reprodução: " + message);
     });
     videoBox->addView(mpvView);
 
@@ -284,6 +284,10 @@ brls::View* PlayerActivity::createContentView() {
 void PlayerActivity::onContentAvailable() {
     applyLayout();
 
+    // Sem isso o console escurece e entra em repouso no meio da reprodução
+    // (issue #2 do projeto original).
+    brls::Application::getPlatform()->disableScreenDimming(true, "Reproduzindo vídeo", "MGIPTV");
+
     rootBox->registerAction("Trocar canal", brls::BUTTON_UP, [this](brls::View*) {
         if (!isLive) return false;
         changeChannel(-1);
@@ -379,6 +383,17 @@ void PlayerActivity::playCurrentItem(double startSeconds) {
     errorLabel->setVisibility(brls::Visibility::GONE);
 
     std::string url = iptv::resolveStreamUrl(auth, item);
+    unsigned generation = ++playbackGeneration;
+    titleLabel->setText(item.name);
+
+    if (!mpvView->player()->isReady()) {
+        showPlaybackError("Não foi possível iniciar o player de vídeo.");
+        return;
+    }
+    if (url.empty()) {
+        showPlaybackError("Este item não tem endereço de reprodução.");
+        return;
+    }
 
     lastPlaybackUrl = url;
     // Carrega SEMPRE do início: pedir pro mpv já abrir o arquivo direto numa
@@ -391,11 +406,25 @@ void PlayerActivity::playCurrentItem(double startSeconds) {
     pendingResumeSeconds = startSeconds > 0 ? startSeconds : -1;
     mpvView->player()->loadUrl(url, 0);
     mpvView->setReadyToRender(true);
-    titleLabel->setText(item.name);
+
+    auto aliveFlag = alive;
+    brls::delay(35000, [this, aliveFlag, generation]() {
+        if (!*aliveFlag || generation != playbackGeneration || playbackStarted) return;
+        if (errorLabel->getVisibility() == brls::Visibility::VISIBLE) return;  // já há um erro específico
+        showPlaybackError("Sem resposta do servidor. Pressione B e tente novamente.");
+    });
     iptv::recordHistory(iptv::toFavoriteItem(item));
 }
 
+void PlayerActivity::showPlaybackError(const std::string& message) {
+    loadingLabel->setVisibility(brls::Visibility::GONE);
+    loadingSpinner->setVisibility(brls::Visibility::GONE);
+    errorLabel->setText(message);
+    errorLabel->setVisibility(brls::Visibility::VISIBLE);
+}
+
 void PlayerActivity::loadEpg() {
+    unsigned request = ++epgRequest;
     if (item.streamId == 0 || auth.mode != iptv::AuthMode::Xtream) {
         epgStatusLabel->setText("Sem informações de programação disponíveis.");
         epgSpinner->setVisibility(brls::Visibility::GONE);
@@ -409,10 +438,10 @@ void PlayerActivity::loadEpg() {
     auto aliveFlag = alive;
     iptv::Credentials creds = auth.credentials;
     long streamId = item.streamId;
-    brls::async([this, aliveFlag, creds, streamId]() {
+    iptv::runData([this, aliveFlag, creds, streamId, request]() {
         iptv::EpgResult result = iptv::getShortEpg(creds, streamId, 10);
-        brls::sync([this, aliveFlag, result]() {
-            if (!*aliveFlag) return;
+        brls::sync([this, aliveFlag, result, request]() {
+            if (!*aliveFlag || request != epgRequest) return;
             if (!result.ok) {
                 epgStatusLabel->setText("Sem informações de programação disponíveis.");
                 epgSpinner->setVisibility(brls::Visibility::GONE);

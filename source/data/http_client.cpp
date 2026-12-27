@@ -4,13 +4,23 @@
 
 #include <curl/curl.h>
 
+#include <new>
+
 namespace iptv {
 
 namespace {
 
 size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* out = static_cast<std::string*>(userdata);
-    out->append(ptr, size * nmemb);
+    // Retornar menos que o recebido faz o libcurl abortar com erro, em vez de
+    // o app cair por falta de memória (exceção não pode atravessar código C).
+    constexpr size_t kMaxBodyBytes = 128 * 1024 * 1024;
+    if (out->size() + size * nmemb > kMaxBodyBytes) return 0;
+    try {
+        out->append(ptr, size * nmemb);
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
     return size * nmemb;
 }
 
@@ -21,7 +31,9 @@ size_t writeToFileCallback(char* ptr, size_t size, size_t nmemb, void* userdata)
 
 }  // namespace
 
-HttpResponse httpGetWithTimeout(const std::string& url, long timeoutSeconds) {
+namespace {
+
+HttpResponse performGet(const std::string& url, long timeoutSeconds, long stallSeconds) {
     HttpResponse response;
     CURL* curl = curl_easy_init();
     if (!curl) {
@@ -30,15 +42,24 @@ HttpResponse httpGetWithTimeout(const std::string& url, long timeoutSeconds) {
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
+    // "" = aceita toda compressão que o libcurl suporta (gzip). Um catálogo
+    // de filmes de 42 MB cai para cerca de 7 MB.
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+    if (stallSeconds > 0) {
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, stallSeconds);
+    }
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     // A API do GitHub (usada pelo atualizador) responde 403 sem isso —
     // inofensivo pros outros usos (Xtream/M3U ignoram).
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "IptvPlayerSwitch");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "MGIPTV");
 
     CURLcode res = curl_easy_perform(curl);
     if (res != CURLE_OK) {
@@ -54,8 +75,18 @@ HttpResponse httpGetWithTimeout(const std::string& url, long timeoutSeconds) {
     return response;
 }
 
+}  // namespace
+
+HttpResponse httpGetWithTimeout(const std::string& url, long timeoutSeconds) {
+    return performGet(url, timeoutSeconds, 0L);
+}
+
 HttpResponse httpGet(const std::string& url) {
     return httpGetWithTimeout(url, 15L);
+}
+
+HttpResponse httpGetCatalog(const std::string& url) {
+    return performGet(url, 300L, 30L);
 }
 
 HttpResponse httpPostJson(const std::string& url, const std::string& jsonBody) {
@@ -70,6 +101,7 @@ HttpResponse httpPostJson(const std::string& url, const std::string& jsonBody) {
     headers = curl_slist_append(headers, "Content-Type: application/json");
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, jsonBody.c_str());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
@@ -120,6 +152,7 @@ bool httpDownloadToFile(const std::string& url, const std::string& destPath, std
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFileCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -128,7 +161,7 @@ bool httpDownloadToFile(const std::string& url, const std::string& destPath, std
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 180L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "IptvPlayerSwitch");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "MGIPTV");
     if (onProgress) {
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferInfoCallback);
