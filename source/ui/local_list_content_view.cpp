@@ -14,10 +14,11 @@ LocalListContentView::LocalListContentView(std::vector<iptv::FavoriteItem> items
                                             std::string emptyMessage,
                                             std::function<void(const iptv::FavoriteItem&)> onRemove,
                                             std::string removeHint,
-                                            std::string listTitle)
+                                            std::string listTitle,
+                                            std::function<void()> onClearAll)
     : allItems(std::move(items)), displayedItems(allItems), onSelect(std::move(onSelect)),
       emptyMessage(std::move(emptyMessage)), onRemove(std::move(onRemove)), removeHint(std::move(removeHint)),
-      listTitle(std::move(listTitle)) {
+      listTitle(std::move(listTitle)), onClearAll(std::move(onClearAll)) {
     this->setAxis(brls::Axis::COLUMN);
     this->setPadding(10, 10, 10, 10);
 
@@ -33,6 +34,17 @@ LocalListContentView::LocalListContentView(std::vector<iptv::FavoriteItem> items
     searchCell->init("Buscar", "", [this](std::string text) { onSearchChanged(text); }, "Nome do item salvo");
     searchCell->setGrow(1.0f);
     headerBox->addView(searchCell);
+
+    if (this->onClearAll) {
+        clearButton = new brls::Button();
+        clearButton->setText("Limpar histórico");
+        clearButton->setMarginLeft(20);
+        clearButton->registerClickAction([this](brls::View*) {
+            confirmClearAll();
+            return true;
+        });
+        headerBox->addView(clearButton);
+    }
 
     brls::Box* statusBox = new brls::Box();
     statusBox->setAxis(brls::Axis::ROW);
@@ -156,6 +168,9 @@ void LocalListContentView::applySearchFilter() {
 
     recycler->reloadData();
 
+    if (clearButton)
+        clearButton->setVisibility(allItems.empty() ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+
     if (allItems.empty()) {
         setStatus(emptyMessage);
     } else if (displayedItems.empty()) {
@@ -223,6 +238,21 @@ void LocalListContentView::handleRemove(const std::string& id) {
     } else {
         brls::Application::giveFocus(recycler);
     }
+}
+
+void LocalListContentView::confirmClearAll() {
+    brls::Dialog* dialog = new brls::Dialog(
+        "Limpar todo o histórico de visualização?\n\nAs posições para continuar de onde parou também serão apagadas.");
+    dialog->addButton("Cancelar", [] {});
+    dialog->addButton("Limpar", [this] {
+        onClearAll();
+        allItems.clear();
+        searchQuery.clear();
+        // O botão vai sumir: o foco precisa sair dele antes.
+        brls::Application::giveFocus(searchCell);
+        applySearchFilter();
+    });
+    dialog->open();
 }
 
 void LocalListContentView::ItemsDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath index) {

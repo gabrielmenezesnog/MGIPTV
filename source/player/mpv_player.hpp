@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 struct mpv_handle;
 struct mpv_render_context;
@@ -11,6 +12,13 @@ namespace iptv {
 // dependência de nanovg/borealis aqui, só o motor de reprodução em si. Quem
 // possui o FBO/textura (ver `ui/mpv_view.hpp`) chama `render()` passando o
 // FBO já criado.
+// Faixa de áudio ou legenda do arquivo em reprodução.
+struct MediaTrack {
+    int id = 0;
+    std::string label;
+    bool selected = false;
+};
+
 class MpvPlayer {
   public:
     MpvPlayer();
@@ -29,6 +37,18 @@ class MpvPlayer {
     bool isPaused() const;
     // Esperando dados: cache vazio no meio da reprodução ou após um salto.
     bool isBuffering() const;
+    // Chegou ao fim (o arquivo continua aberto no último quadro).
+    bool isEnded() const;
+    // Volume do app, de 0 a 130 (acima de 100 amplifica).
+    void setVolume(int volume);
+    void setMuted(bool muted);
+    // Tira a legenda de baixo da barra de controles.
+    void setSubtitlesRaised(bool raised);
+    bool isMuted() const;
+    // `type` = "audio" ou "sub".
+    std::vector<MediaTrack> tracks(const std::string& type) const;
+    // id <= 0 desliga (usado nas legendas).
+    void selectTrack(const std::string& type, int id);
     void stop();
     // Avança/volta em relação à posição atual (segundos negativos voltam).
     void seek(double deltaSeconds);
@@ -53,7 +73,7 @@ class MpvPlayer {
   private:
     mpv_handle* handle = nullptr;
     mpv_render_context* renderContext = nullptr;
-    bool paused = false;
+    bool fileLoaded = false;  // o arquivo pedido por último já abriu
     std::string lastError;
 };
 

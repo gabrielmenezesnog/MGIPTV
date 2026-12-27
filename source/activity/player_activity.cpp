@@ -8,6 +8,7 @@
 #include "data/stream_url.hpp"
 #include "data/task_queue.hpp"
 #include "ui/mpv_view.hpp"
+#include "ui/player_controls.hpp"
 
 namespace {
 
@@ -33,23 +34,13 @@ std::string formatEpgTime(const std::string& datetime) {
     return datetime;
 }
 
-std::string formatPlayerTime(double seconds) {
-    if (seconds < 0) seconds = 0;
-    int totalSeconds = static_cast<int>(seconds);
-    int mins = totalSeconds / 60;
-    int secs = totalSeconds % 60;
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%02d:%02d", mins, secs);
-    return std::string(buf);
-}
-
 }  // namespace
 
 PlayerActivity::PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item,
-                                std::vector<iptv::CatalogItem> liveChannels)
+                                std::vector<iptv::CatalogItem> playlist)
     : auth(std::move(auth)),
       item(std::move(item)),
-      liveChannels(std::move(liveChannels)),
+      playlist(std::move(playlist)),
       isLive(this->item.kind == iptv::ContentKind::Live),
       fullscreen(!isLive) {}
 
@@ -76,8 +67,7 @@ brls::View* PlayerActivity::createContentView() {
 
     hintLabel = new brls::Label();
     hintLabel->setFontSize(16);
-    hintLabel->setText(isLive ? "Cima/Baixo: trocar canal   A: tela cheia   Y: favoritar   B: voltar"
-                               : "A: pausar/tocar   Esquerda/Direita: -/+10s   Y: favoritar   B: voltar");
+    hintLabel->setText("A: tela cheia   Cima/Baixo: trocar canal   X: opções   Y: favoritar   B: voltar");
     headerBox->addView(hintLabel);
 
     rootBox->addView(headerBox);
@@ -107,11 +97,11 @@ brls::View* PlayerActivity::createContentView() {
                 mpvView->player()->seekAbsolute(pendingResumeSeconds);
                 pendingResumeSeconds = -1;
             }
-            // Reprodução de fato começou — mostra o OSD uma vez (some
-            // sozinho em 4s se o usuário não mexer).
-            showOsd();
+            controls->show();
         }
-        updateTimeLabel(position, duration);
+        lastKnownDuration = duration;
+        controls->setTime(position, duration);
+        refreshState();
         // Ao vivo não tem "posição" que faça sentido retomar depois.
         if (item.kind == iptv::ContentKind::Live || duration <= 0) return;
         iptv::updateProgress(item.id, position, duration);
@@ -165,95 +155,21 @@ brls::View* PlayerActivity::createContentView() {
     errorLabel->setVisibility(brls::Visibility::GONE);
     videoBox->addView(errorLabel);
 
-    if (!isLive) {
-        // OSD sobreposto na parte de baixo do vídeo: tempo + barra de
-        // progresso, estilo apps de streaming. Visibilidade controlada por
-        // `showOsd()` (auto-esconde após 4s; volta com seek/pausa).
-        osdBox = new brls::Box();
-        osdBox->setAxis(brls::Axis::COLUMN);
-        osdBox->setPositionType(brls::PositionType::ABSOLUTE);
-        osdBox->setPositionLeft(20);
-        osdBox->setPositionRight(20);
-        osdBox->setPositionBottom(15);
-
-        timeLabel = new brls::Label();
-        timeLabel->setFontSize(16);
-        timeLabel->setText("--:-- / --:--");
-        timeLabel->setTextColor(nvgRGB(255, 255, 255));
-        timeLabel->setHorizontalAlign(brls::HorizontalAlign::RIGHT);
-        timeLabel->setMarginBottom(6);
-        osdBox->addView(timeLabel);
-
-        brls::Box* progressBarBox = new brls::Box();
-        // Um pouco mais alta que a barra visível em si (6px) — a faixa
-        // tocável precisa ser maior que o traço fino, senão fica difícil
-        // acertar o dedo nela.
-        progressBarBox->setHeight(24);
-        progressBarBox->setJustifyContent(brls::JustifyContent::CENTER);
-
-        brls::Rectangle* progressBarBg = new brls::Rectangle(nvgRGBA(255, 255, 255, 60));
-        progressBarBg->setGrow(1.0f);
-        progressBarBg->setHeight(6);
-        progressBarBg->setCornerRadius(3);
-        progressBarBox->addView(progressBarBg);
-
-        // Mesmo azul do logo/tema do app (ver main.cpp).
-        progressBarFill = new brls::Rectangle(nvgRGB(2, 177, 244));
-        progressBarFill->setPositionType(brls::PositionType::ABSOLUTE);
-        progressBarFill->setPositionTop(9);
-        progressBarFill->setPositionLeft(0);
-        progressBarFill->setHeight(6);
-        progressBarFill->setWidth(0);
-        progressBarFill->setCornerRadius(3);
-        progressBarBox->addView(progressBarFill);
-        // VOD é sempre tela cheia — a largura útil do OSD é a tela menos as
-        // margens laterais (20 + 20).
-        progressBarWidth = brls::Application::contentWidth - 40;
-
-        // Arrastar com o dedo — mesmo padrão que o `brls::Slider` nativo usa
-        // internamente (delta desde o início do gesto, não posição
-        // absoluta: `status.position`/`startPosition` não têm relação
-        // garantida com as coordenadas locais da view). Só confirma o seek
-        // de verdade (`seekAbsolute`) ao soltar — arrastar e já ir buscando
-        // o stream a cada pixel faria a rede sofrer à toa.
-        progressBarBox->addGestureRecognizer(new brls::PanGestureRecognizer(
-            [this](brls::PanGestureStatus status, brls::Sound*) {
-                if (progressBarWidth <= 0) return;
-                static float dragStartFraction = 0;
-
-                if (status.state == brls::GestureState::UNSURE) return;
-
-                if (status.state == brls::GestureState::INTERRUPTED || status.state == brls::GestureState::FAILED) {
-                    draggingProgressBar = false;
-                    return;
-                }
-
-                if (status.state == brls::GestureState::START) {
-                    draggingProgressBar = true;
-                    dragStartFraction = progressBarFill->getWidth() / progressBarWidth;
-                    showOsd();
-                }
-
-                float delta = status.position.x - status.startPosition.x;
-                float fraction = std::min(1.0f, std::max(0.0f, dragStartFraction + delta / progressBarWidth));
-                progressBarFill->setWidth(progressBarWidth * fraction);
-                if (timeLabel) {
-                    double previewSeconds = fraction * lastKnownDuration;
-                    timeLabel->setText(
-                        formatPlayerTime(previewSeconds) + " / " + formatPlayerTime(lastKnownDuration));
-                }
-
-                if (status.state == brls::GestureState::END) {
-                    draggingProgressBar = false;
-                    mpvView->player()->seekAbsolute(fraction * lastKnownDuration);
-                    showOsd();
-                }
-            },
-            brls::PanAxis::HORIZONTAL));
-
-        osdBox->addView(progressBarBox);
-        videoBox->addView(osdBox);
-    }
+    PlayerControls::Actions actions;
+    actions.playPause = [this]() { togglePause(); };
+    actions.rewind = [this]() { seekBy(-30); };
+    actions.forward = [this]() { seekBy(30); };
+    actions.previous = [this]() { playNeighbor(-1); };
+    actions.next = [this]() { playNeighbor(1); };
+    actions.volumeDown = [this]() { changeVolume(-10); };
+    actions.volumeUp = [this]() { changeVolume(10); };
+    actions.mute = [this]() { toggleMute(); };
+    actions.options = [this]() { showOptions(); };
+    actions.seekTo = [this](double fraction) { seekTo(fraction); };
+    actions.barVisible = [this](bool visible) { mpvView->player()->setSubtitlesRaised(visible); };
+    controls = new PlayerControls(!isLive, playlist.size() > 1, actions);
+    videoBox->addView(controls);
+    volume = iptv::loadVolume();
 
     videoWrapperBox->addView(videoBox);
 
@@ -295,43 +211,36 @@ void PlayerActivity::onContentAvailable() {
     // (issue #2 do projeto original).
     brls::Application::getPlatform()->disableScreenDimming(true, "Reproduzindo vídeo", "MGIPTV");
 
-    rootBox->registerAction("Trocar canal", brls::BUTTON_UP, [this](brls::View*) {
-        if (!isLive) return false;
-        changeChannel(-1);
-        return true;
+    auto action = [this](const std::string& name, brls::ControllerButton button, std::function<void()> run,
+                         bool repeat = false) {
+        rootBox->registerAction(name, button, [run](brls::View*) {
+            run();
+            return true;
+        }, false, repeat);
+    };
+    // Cima/baixo: canal ao vivo, volume em filme/episódio.
+    action("Acima", brls::BUTTON_UP, [this]() { isLive ? playNeighbor(-1) : changeVolume(10); }, !isLive);
+    action("Abaixo", brls::BUTTON_DOWN, [this]() { isLive ? playNeighbor(1) : changeVolume(-10); }, !isLive);
+    // Ao vivo, A primeiro abre em tela cheia; depois pausa.
+    action("Pausar/Continuar", brls::BUTTON_A, [this]() {
+        if (isLive && !fullscreen) toggleFullscreen();
+        else togglePause();
     });
-    rootBox->registerAction("Trocar canal", brls::BUTTON_DOWN, [this](brls::View*) {
-        if (!isLive) return false;
-        changeChannel(1);
-        return true;
-    });
-    rootBox->registerAction("Tela cheia/Pausar", brls::BUTTON_A, [this](brls::View*) {
-        // Ao vivo já começa janela pequena (A entra em tela cheia); filme/
-        // episódio já começa em tela cheia (A não tinha função nenhuma até
-        // agora), então reaproveita o botão pra pausar/tocar.
-        if (isLive) {
-            if (!fullscreen) toggleFullscreen();
-        } else {
-            togglePause();
-        }
-        return true;
-    });
-    rootBox->registerAction("Retroceder", brls::BUTTON_LEFT, [this](brls::View*) {
-        if (isLive) return false;
-        seekBy(-10);
-        return true;
-    });
-    rootBox->registerAction("Avançar", brls::BUTTON_RIGHT, [this](brls::View*) {
-        if (isLive) return false;
-        seekBy(10);
-        return true;
-    });
+    action("Voltar 30 s", brls::BUTTON_LEFT, [this]() { seekBy(-30); }, true);
+    action("Avançar 30 s", brls::BUTTON_RIGHT, [this]() { seekBy(30); }, true);
+    action("Anterior", brls::BUTTON_LB, [this]() { playNeighbor(-1); });
+    action("Próximo", brls::BUTTON_RB, [this]() { playNeighbor(1); });
+    action("Diminuir volume", brls::BUTTON_LT, [this]() { changeVolume(-10); }, true);
+    action("Aumentar volume", brls::BUTTON_RT, [this]() { changeVolume(10); }, true);
+    action("Mudo", brls::BUTTON_BACK, [this]() { toggleMute(); });
+    action("Opções", brls::BUTTON_X, [this]() { showOptions(); });
     rootBox->registerAction("Voltar", brls::BUTTON_B, [this](brls::View*) {
         handleBack();
         return true;
     });
     rootBox->registerAction("Favoritar", brls::BUTTON_Y, [this](brls::View*) {
         iptv::toggleFavorite(iptv::toFavoriteItem(item));
+        controls->toast(iptv::isFavorite(item.id) ? "Adicionado aos favoritos" : "Removido dos favoritos");
         return true;
     });
 
@@ -411,7 +320,11 @@ void PlayerActivity::playCurrentItem(double startSeconds) {
     // verdade quando o vídeo já está tocando (ver `setOnProgress` acima) —
     // mesmo mecanismo, comprovado, do arrastar a barra de progresso.
     pendingResumeSeconds = startSeconds > 0 ? startSeconds : -1;
+    lastKnownDuration = 0;
+    controls->setTime(0, 0);
     mpvView->player()->loadUrl(url, 0);
+    mpvView->player()->setVolume(volume);
+    controls->setState(false, false, mpvView->player()->isMuted());
     mpvView->setReadyToRender(true);
 
     auto aliveFlag = alive;
@@ -496,19 +409,95 @@ void PlayerActivity::populateEpgList() {
     }
 }
 
-void PlayerActivity::changeChannel(int step) {
-    if (liveChannels.empty()) return;
-    auto it = std::find_if(liveChannels.begin(), liveChannels.end(),
-                            [this](const iptv::CatalogItem& c) { return c.id == item.id; });
-    if (it == liveChannels.end()) return;
+void PlayerActivity::playNeighbor(int step) {
+    if (playlist.size() < 2) return;
+    auto it = std::find_if(playlist.begin(), playlist.end(),
+                           [this](const iptv::CatalogItem& c) { return c.id == item.id; });
+    if (it == playlist.end()) return;
 
-    size_t idx = static_cast<size_t>(it - liveChannels.begin());
-    size_t count = liveChannels.size();
-    size_t nextIdx = (idx + static_cast<size_t>(step + static_cast<int>(count))) % count;
+    int count = static_cast<int>(playlist.size());
+    int next = static_cast<int>(it - playlist.begin()) + step;
+    // Canais dão a volta; episódios param no primeiro e no último.
+    if (!isLive && (next < 0 || next >= count)) {
+        controls->toast(next < 0 ? "Este é o primeiro episódio" : "Este é o último episódio");
+        return;
+    }
+    item = playlist[static_cast<size_t>((next + count) % count)];
+    mpvView->player()->stop();
+    titleLabel->setText(item.name);
+    controls->toast(item.name);
+    if (isLive) loadEpg();
+    promptResumeIfNeeded();
+}
 
-    item = liveChannels[nextIdx];
-    playCurrentItem(0);
-    loadEpg();
+void PlayerActivity::changeVolume(int delta) {
+    volume = std::min(130, std::max(0, volume + delta));
+    mpvView->player()->setMuted(false);
+    mpvView->player()->setVolume(volume);
+    iptv::saveVolume(volume);
+    controls->toast("Volume " + std::to_string(volume) + "%");
+    refreshState();
+    controls->show();
+}
+
+void PlayerActivity::toggleMute() {
+    bool muted = !mpvView->player()->isMuted();
+    mpvView->player()->setMuted(muted);
+    controls->toast(muted ? "Mudo" : "Volume " + std::to_string(volume) + "%");
+    refreshState();
+    controls->show();
+}
+
+void PlayerActivity::refreshState() {
+    iptv::MpvPlayer* player = mpvView->player();
+    bool ended = !isLive && player->isEnded();
+    controls->setState(playbackStarted && player->isPaused(), playbackStarted && ended, player->isMuted());
+}
+
+void PlayerActivity::showOptions() {
+    std::vector<std::string> entries = {"Áudio", "Legendas"};
+    if (!isLive) entries.push_back("Voltar ao início");
+    auto aliveFlag = alive;
+    auto* dropdown = new brls::Dropdown(
+        "Opções", entries, [](int) {}, 0, [this, aliveFlag](int choice) {
+            if (!*aliveFlag) return;
+            if (choice == 0) showTrackMenu("audio");
+            if (choice == 1) showTrackMenu("sub");
+            if (choice == 2) seekTo(0);
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerActivity::showTrackMenu(const std::string& type) {
+    bool subtitles = type == "sub";
+    std::vector<iptv::MediaTrack> tracks = mpvView->player()->tracks(type);
+    if (tracks.empty()) {
+        controls->toast(subtitles ? "Este vídeo não tem legendas" : "Nenhuma faixa de áudio disponível");
+        return;
+    }
+
+    std::vector<std::string> names;
+    std::vector<int> ids;
+    if (subtitles) {
+        names.push_back("Desligadas");
+        ids.push_back(0);
+    }
+    int selected = 0;
+    for (const auto& track : tracks) {
+        if (track.selected) selected = static_cast<int>(ids.size());
+        names.push_back(track.label);
+        ids.push_back(track.id);
+    }
+
+    auto aliveFlag = alive;
+    auto* dropdown = new brls::Dropdown(
+        subtitles ? "Legendas" : "Áudio", names,
+        [this, aliveFlag, type, ids](int choice) {
+            if (!*aliveFlag || choice < 0 || choice >= static_cast<int>(ids.size())) return;
+            mpvView->player()->selectTrack(type, ids[choice]);
+        },
+        selected);
+    brls::Application::pushActivity(new brls::Activity(dropdown));
 }
 
 void PlayerActivity::toggleFullscreen() {
@@ -531,51 +520,32 @@ void PlayerActivity::applyLayout() {
 }
 
 void PlayerActivity::togglePause() {
-    mpvView->player()->setPaused(!mpvView->player()->isPaused());
-    showOsd();
+    if (!playbackStarted) return;
+    iptv::MpvPlayer* player = mpvView->player();
+    if (!isLive && player->isEnded()) {
+        player->seekAbsolute(0);
+        player->setPaused(false);
+    } else {
+        player->setPaused(!player->isPaused());
+    }
+    refreshState();
+    controls->show();
 }
 
 void PlayerActivity::seekBy(double deltaSeconds) {
+    if (isLive || !playbackStarted) return;
     mpvView->player()->seek(deltaSeconds);
-    showOsd();
+    if (deltaSeconds < 0 && mpvView->player()->isEnded()) mpvView->player()->setPaused(false);
+    controls->toast(deltaSeconds > 0 ? "+30 s" : "-30 s");
+    controls->show();
 }
 
-void PlayerActivity::showOsd() {
-    if (!osdBox) return;
-    osdBox->setVisibility(brls::Visibility::VISIBLE);
-
-    if (osdHideToken != 0) {
-        brls::cancelDelay(osdHideToken);
-        osdHideToken = 0;
-    }
-    // Pausado, o OSD fica na tela — despausar chama showOsd() de novo e aí
-    // sim o auto-esconder é agendado.
-    if (mpvView->player()->isPaused()) return;
-
-    auto aliveFlag = alive;
-    osdHideToken = brls::delay(4000, [this, aliveFlag]() {
-        if (!*aliveFlag) return;
-        osdHideToken = 0;
-        if (osdBox) osdBox->setVisibility(brls::Visibility::GONE);
-    });
-}
-
-void PlayerActivity::updateTimeLabel(double position, double duration) {
-    if (!timeLabel) return;
-    lastKnownDuration = duration;
-
-    // Arrastando, o preview do próprio gesto já está atualizando o texto e
-    // a barra (ver progressBarBox->addGestureRecognizer) — sobrescrever
-    // aqui com a posição real (ainda a antiga, o seek só acontece ao
-    // soltar) faria o preview "voltar" visualmente no meio do arrasto.
-    if (draggingProgressBar) return;
-
-    timeLabel->setText(formatPlayerTime(position) + " / " + formatPlayerTime(duration));
-
-    if (progressBarFill && duration > 0) {
-        float ratio = static_cast<float>(std::min(1.0, std::max(0.0, position / duration)));
-        progressBarFill->setWidth(progressBarWidth * ratio);
-    }
+void PlayerActivity::seekTo(double fraction) {
+    if (isLive || !playbackStarted) return;
+    bool ended = mpvView->player()->isEnded();
+    mpvView->player()->seekAbsolute(fraction * lastKnownDuration);
+    if (ended) mpvView->player()->setPaused(false);
+    controls->show();
 }
 
 void PlayerActivity::handleBack() {

@@ -196,6 +196,20 @@ void clearAuth() {
     saveRoot(root);
 }
 
+int loadVolume() {
+    nlohmann::json root = loadRoot();
+    auto it = root.find("volume");
+    if (it == root.end() || !it->is_number_integer()) return 100;
+    int volume = it->get<int>();
+    return volume < 0 ? 0 : volume > 130 ? 130 : volume;
+}
+
+void saveVolume(int volume) {
+    nlohmann::json root = loadRoot();
+    root["volume"] = volume;
+    saveRoot(root);
+}
+
 FavoriteItem toFavoriteItem(const CatalogItem& item) {
     FavoriteItem f;
     f.id = item.id;

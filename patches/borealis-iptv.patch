@@ -1,5 +1,5 @@
 diff --git a/library/include/borealis/views/recycler.hpp b/library/include/borealis/views/recycler.hpp
-index a29b5324..3e9db468 100644
+index a29b532..3e9db46 100644
 --- a/library/include/borealis/views/recycler.hpp
 +++ b/library/include/borealis/views/recycler.hpp
 @@ -257,6 +257,11 @@ class RecyclerFrame : public ScrollingFrame
@@ -15,7 +15,7 @@ index a29b5324..3e9db468 100644
  
      void cacheCellFrames();
 diff --git a/library/include/borealis/views/tab_frame.hpp b/library/include/borealis/views/tab_frame.hpp
-index c8ea1477..68e3fbf0 100644
+index c8ea147..609e701 100644
 --- a/library/include/borealis/views/tab_frame.hpp
 +++ b/library/include/borealis/views/tab_frame.hpp
 @@ -19,6 +19,7 @@
@@ -26,7 +26,7 @@ index c8ea1477..68e3fbf0 100644
  #include <borealis/views/sidebar.hpp>
  #include <functional>
  
-@@ -41,10 +42,23 @@ class TabFrame : public Box
+@@ -41,10 +42,28 @@ class TabFrame : public Box
      void clearTabs();
      void addSeparator();
  
@@ -34,6 +34,9 @@ index c8ea1477..68e3fbf0 100644
 +    // grupo de abas em si, então navegar até ela com D-pad não troca o
 +    // conteúdo (só ativa com clique/A), diferente do `addTab`.
 +    void setAboutAction(std::string label, std::function<void()> callback);
++
++    // Segunda linha clicável, acima da de "Sobre": verificar atualizações.
++    void setUpdateAction(std::string label, std::function<void()> callback);
 +
 +    // Texto de legenda fixo abaixo da linha de "Sobre".
 +    void setHintsText(std::string text);
@@ -44,6 +47,8 @@ index c8ea1477..68e3fbf0 100644
  
    private:
      BRLS_BIND(Sidebar, sidebar, "brls/tab_frame/sidebar");
++    BRLS_BIND(Box, updateRow, "brls/tab_frame/update_row");
++    BRLS_BIND(Label, updateLabel, "brls/tab_frame/update_label");
 +    BRLS_BIND(Box, aboutRow, "brls/tab_frame/about_row");
 +    BRLS_BIND(Label, aboutLabel, "brls/tab_frame/about_label");
 +    BRLS_BIND(Label, hintsLabel, "brls/tab_frame/hints_label");
@@ -51,7 +56,7 @@ index c8ea1477..68e3fbf0 100644
      View* activeTab = nullptr;
  };
 diff --git a/library/lib/core/box.cpp b/library/lib/core/box.cpp
-index 732b3f82..e3ab7d00 100644
+index 732b3f8..e3ab7d0 100644
 --- a/library/lib/core/box.cpp
 +++ b/library/lib/core/box.cpp
 @@ -217,6 +217,14 @@ void Box::removeView(View* view, bool free)
@@ -70,7 +75,7 @@ index 732b3f82..e3ab7d00 100644
      if (!view->isDetached())
          YGNodeRemoveChild(this->ygNode, view->getYGNode());
 diff --git a/library/lib/core/style.cpp b/library/lib/core/style.cpp
-index acc310a4..0ac9f3db 100644
+index acc310a..0ac9f3d 100644
 --- a/library/lib/core/style.cpp
 +++ b/library/lib/core/style.cpp
 @@ -64,7 +64,7 @@ static StyleValues styleValues = {
@@ -92,7 +97,7 @@ index acc310a4..0ac9f3db 100644
      { "brls/sidebar/item_height", 70.0f },
      { "brls/sidebar/item_accent_margin_top_bottom", 9.0f },
 diff --git a/library/lib/platforms/switch/switch_font.cpp b/library/lib/platforms/switch/switch_font.cpp
-index 3bba8891..c51ec3ce 100644
+index 3bba889..c51ec3c 100644
 --- a/library/lib/platforms/switch/switch_font.cpp
 +++ b/library/lib/platforms/switch/switch_font.cpp
 @@ -45,6 +45,12 @@ void SwitchFontLoader::loadFonts()
@@ -109,7 +114,7 @@ index 3bba8891..c51ec3ce 100644
      else
      {
 diff --git a/library/lib/platforms/switch/switch_wrapper.c b/library/lib/platforms/switch/switch_wrapper.c
-index 3faad3b4..2db155fb 100644
+index 3faad3b..2db155f 100644
 --- a/library/lib/platforms/switch/switch_wrapper.c
 +++ b/library/lib/platforms/switch/switch_wrapper.c
 @@ -22,11 +22,22 @@
@@ -136,7 +141,7 @@ index 3faad3b4..2db155fb 100644
      SocketInitConfig cfg = *(socketGetDefaultInitConfig());
      AppletType at        = appletGetAppletType();
 diff --git a/library/lib/views/recycler.cpp b/library/lib/views/recycler.cpp
-index 8e6acb30..40374199 100644
+index 8e6acb3..4037419 100644
 --- a/library/lib/views/recycler.cpp
 +++ b/library/lib/views/recycler.cpp
 @@ -267,7 +267,12 @@ void RecyclerFrame::reloadData()
@@ -209,10 +214,10 @@ index 8e6acb30..40374199 100644
  
  void RecyclerFrame::cellsRecyclingLoop()
 diff --git a/library/lib/views/tab_frame.cpp b/library/lib/views/tab_frame.cpp
-index 2c0eec8e..0b7691af 100644
+index 2c0eec8..06cdad5 100644
 --- a/library/lib/views/tab_frame.cpp
 +++ b/library/lib/views/tab_frame.cpp
-@@ -31,10 +31,48 @@ const std::string tabFrameContentXML = R"xml(
+@@ -31,10 +31,68 @@ const std::string tabFrameContentXML = R"xml(
          height="auto"
          axis="row">
  
@@ -229,6 +234,26 @@ index 2c0eec8e..0b7691af 100644
 +                width="auto"
 +                height="auto"
 +                grow="1.0" />
++
++            <brls:Box
++                id="brls/tab_frame/update_row"
++                width="auto"
++                height="auto"
++                axis="column"
++                focusable="true"
++                visibility="gone"
++                paddingTop="16"
++                paddingBottom="16"
++                paddingLeft="40"
++                paddingRight="40">
++
++                <brls:Label
++                    id="brls/tab_frame/update_label"
++                    width="auto"
++                    height="auto"
++                    fontSize="20" />
++
++            </brls:Box>
 +
 +            <brls:Box
 +                id="brls/tab_frame/about_row"
@@ -264,7 +289,7 @@ index 2c0eec8e..0b7691af 100644
  
          <!-- Content will be injected here with grow="1.0" -->
  
-@@ -74,6 +112,13 @@ void TabFrame::addTab(std::string label, TabViewCreator creator)
+@@ -74,6 +132,13 @@ void TabFrame::addTab(std::string label, TabViewCreator creator)
  
          this->activeTab = newContent;
  
@@ -278,7 +303,7 @@ index 2c0eec8e..0b7691af 100644
          newContent->registerAction(
              "hints/back"_i18n, BUTTON_B, [this](View* view) {
                  if (Application::getInputType() == InputType::TOUCH)
-@@ -91,6 +136,22 @@ void TabFrame::focusTab(int position)
+@@ -91,6 +156,33 @@ void TabFrame::focusTab(int position)
      Application::giveFocus(this->sidebar->getItem(position));
  }
  
@@ -287,6 +312,17 @@ index 2c0eec8e..0b7691af 100644
 +    this->aboutLabel->setText(label);
 +    this->aboutRow->setVisibility(Visibility::VISIBLE);
 +    this->aboutRow->registerClickAction([callback](View*) {
++        if (callback)
++            callback();
++        return true;
++    });
++}
++
++void TabFrame::setUpdateAction(std::string label, std::function<void()> callback)
++{
++    this->updateLabel->setText(label);
++    this->updateRow->setVisibility(Visibility::VISIBLE);
++    this->updateRow->registerClickAction([callback](View*) {
 +        if (callback)
 +            callback();
 +        return true;

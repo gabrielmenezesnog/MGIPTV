@@ -200,9 +200,15 @@ extern "C" void iptv_apply_pending_update() {
         FILE* check = fopen(updateFile.c_str(), "rb");
         if (check) {
             fclose(check);
-            int removeResult = remove(target.c_str());
+            // O antigo só é apagado depois que o novo está no lugar: se a
+            // troca falhar, ele volta e o app continua abrindo.
+            std::string backup = target + ".old";
+            remove(backup.c_str());
+            bool movedOld = rename(target.c_str(), backup.c_str()) == 0;
             int renameResult = rename(updateFile.c_str(), target.c_str());
-            printf("[updater] remove=%d rename=%d\n", removeResult, renameResult);
+            if (renameResult != 0 && movedOld) rename(backup.c_str(), target.c_str());
+            if (renameResult == 0) remove(backup.c_str());
+            printf("[updater] rename=%d\n", renameResult);
         } else {
             printf("[updater] ERRO: arquivo baixado não encontrado em %s\n", updateFile.c_str());
         }

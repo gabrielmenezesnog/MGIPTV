@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "activity/series_episodes_activity.hpp"
 
 #include "activity/player_activity.hpp"
@@ -120,20 +121,26 @@ void SeriesEpisodesActivity::loadEpisodes() {
 }
 
 void SeriesEpisodesActivity::playEpisode(const iptv::Episode& ep) {
-    iptv::CatalogItem item;
-    item.id = "series-ep-" + ep.id;
-    item.kind = iptv::ContentKind::Episode;
-    item.name = series.name + " - " + ep.title;
-    item.logo = series.logo;
-    item.categoryId = series.categoryId;
-    item.categoryName = series.categoryName;
-    item.containerExtension = ep.containerExtension;
-    try {
-        item.streamId = std::stol(ep.id);
-    } catch (...) {
-        item.streamId = 0;
+    // Todos os episódios, na ordem da tela, para anterior/próximo no player.
+    std::vector<iptv::CatalogItem> playlist;
+    iptv::CatalogItem chosen;
+    for (const auto& season : info.episodesBySeason) {
+        for (const auto& episode : season.second) {
+            iptv::CatalogItem item;
+            item.id = "series-ep-" + episode.id;
+            item.kind = iptv::ContentKind::Episode;
+            item.name = series.name + " - " + episode.title;
+            item.logo = series.logo;
+            item.categoryId = series.categoryId;
+            item.categoryName = series.categoryName;
+            item.containerExtension = episode.containerExtension;
+            item.streamId = std::strtol(episode.id.c_str(), nullptr, 10);
+            if (episode.id == ep.id) chosen = item;
+            playlist.push_back(std::move(item));
+        }
     }
-    brls::Application::pushActivity(new PlayerActivity(auth, item, {}));
+    if (chosen.id.empty()) return;
+    brls::Application::pushActivity(new PlayerActivity(auth, chosen, playlist));
 }
 
 // EpisodesDataSource

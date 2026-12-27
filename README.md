@@ -24,6 +24,31 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.2.0
+
+- **Player completo:** pausar, voltar/avançar 30 s, volume e mudo, anterior e
+  próximo (canal ou episódio), troca de áudio e legendas, voltar ao início.
+  Os botões na tela também respondem a toque.
+
+| Botão | Filme / episódio | Canal ao vivo |
+|---|---|---|
+| A | pausar / continuar | tela cheia, depois pausar |
+| Esquerda / Direita | -30 s / +30 s | — |
+| Cima / Baixo | volume | trocar canal |
+| ZL / ZR | volume | volume |
+| − | mudo | mudo |
+| L / R | episódio anterior / próximo | canal anterior / próximo |
+| X | áudio, legendas, voltar ao início | áudio, legendas |
+| Y | favoritar | favoritar |
+
+- **Legendas e áudio:** o botão **Áudio/Leg.** (X) troca a faixa de áudio e
+  liga ou desliga as legendas que vierem dentro do vídeo.
+- **Limpar histórico:** botão na aba **Histórico**, com confirmação; apaga
+  também as posições de "continuar assistindo".
+- **Atualização pelo app:** ao abrir, o app avisa quando há versão nova, mostra
+  o progresso do download e pede para fechar e abrir. O botão **Atualizações**
+  na barra lateral faz a mesma checagem quando você quiser.
+
 ## O que mudou na 1.1.3
 
 - **Pôster trocado** ao rolar listas rápido (erro introduzido na 1.1.0).

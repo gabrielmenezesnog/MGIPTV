@@ -25,7 +25,8 @@ class LocalListContentView : public brls::Box {
                           std::string emptyMessage,
                           std::function<void(const iptv::FavoriteItem&)> onRemove = nullptr,
                           std::string removeHint = "Remover",
-                          std::string listTitle = "Itens");
+                          std::string listTitle = "Itens",
+                          std::function<void()> onClearAll = nullptr);
 
     void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
               brls::FrameContext* ctx) override;
@@ -62,6 +63,8 @@ class LocalListContentView : public brls::Box {
     brls::InputCell* searchCell = nullptr;
     brls::Label* statusLabel = nullptr;
     brls::Label* clockLabel = nullptr;
+    brls::Button* clearButton = nullptr;
+    std::function<void()> onClearAll;
     std::string lastClockText;
     bool initialReloadDone = false;
 
@@ -70,4 +73,5 @@ class LocalListContentView : public brls::Box {
     void applySearchFilter();
     void setStatus(const std::string& text);
     void handleRemove(const std::string& id);
+    void confirmClearAll();
 };

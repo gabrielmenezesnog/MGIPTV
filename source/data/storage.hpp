@@ -23,6 +23,10 @@ void saveAuth(const StoredAuth& auth);
 std::optional<StoredAuth> loadAuth();
 void clearAuth();
 
+// Volume escolhido no player (0 a 130).
+int loadVolume();
+void saveVolume(int volume);
+
 // Porte de `FavoriteItem`/`HistoryEntry` de `storage.ts` — mesmos nomes de
 // campo (camelCase) do formato usado nos outros clientes do projeto.
 struct FavoriteItem {

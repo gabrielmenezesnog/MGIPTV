@@ -5,6 +5,7 @@
 #include "activity/login_activity.hpp"
 #include "data/auth_repository.hpp"
 #include "data/updater.hpp"
+#include "ui/update_prompt.hpp"
 
 /**
  * Porta de IPTV Player pra homebrew de Nintendo Switch (borealis + mpv).
@@ -70,6 +71,9 @@ int main(int argc, char* argv[]) {
     } else {
         brls::Application::pushActivity(new LoginActivity());
     }
+
+    // Uma vez por abertura, com ou sem sessão salva.
+    iptv::checkForUpdates(false);
 
     while (brls::Application::mainLoop())
         ;

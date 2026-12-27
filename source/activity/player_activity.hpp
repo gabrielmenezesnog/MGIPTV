@@ -9,10 +9,7 @@
 #include "data/xtream_client.hpp"
 
 class MpvView;
-
-namespace brls {
-class Rectangle;
-}
+class PlayerControls;
 
 // Player — porte de `PlayerView.tsx`. Canal ao vivo abre pequeno com a
 // programação completa embaixo (Cima/Baixo trocam de canal, A alterna tela
@@ -20,7 +17,7 @@ class Rectangle;
 // portado 3x (Android, web, Roku).
 class PlayerActivity : public brls::Activity {
   public:
-    PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item, std::vector<iptv::CatalogItem> liveChannels);
+    PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item, std::vector<iptv::CatalogItem> playlist);
     ~PlayerActivity() override;
 
     brls::View* createContentView() override;
@@ -29,7 +26,8 @@ class PlayerActivity : public brls::Activity {
   private:
     iptv::StoredAuth auth;
     iptv::CatalogItem item;
-    std::vector<iptv::CatalogItem> liveChannels;
+    // Canais da categoria, ou episódios da série, para anterior/próximo.
+    std::vector<iptv::CatalogItem> playlist;
     bool isLive;
     bool fullscreen;
     std::vector<iptv::EpgListing> epg;
@@ -43,19 +41,9 @@ class PlayerActivity : public brls::Activity {
     brls::Box* headerBox = nullptr;
     brls::Label* titleLabel = nullptr;
     brls::Label* hintLabel = nullptr;
-    brls::Label* timeLabel = nullptr;
-    brls::Rectangle* progressBarFill = nullptr;
-    float progressBarWidth = 0;
-    // Suprime a atualização automática (vinda de `setOnProgress`) enquanto o
-    // dedo está arrastando a barra — senão a posição real de reprodução
-    // ficaria "brigando" visualmente com o preview do arrasto.
-    bool draggingProgressBar = false;
+    PlayerControls* controls = nullptr;
+    int volume = 100;
     double lastKnownDuration = 0;
-    // OSD de reprodução (só VOD/episódio): barra de progresso + tempo
-    // sobrepostos na parte de baixo do vídeo, estilo apps de streaming.
-    // Some sozinho após alguns segundos e volta com seek/pausa.
-    brls::Box* osdBox = nullptr;
-    size_t osdHideToken = 0;
     brls::Box* videoBox = nullptr;
     MpvView* mpvView = nullptr;
     brls::Label* loadingLabel = nullptr;
@@ -80,14 +68,16 @@ class PlayerActivity : public brls::Activity {
     void showPlaybackError(const std::string& message);
     void loadEpg();
     void populateEpgList();
-    void changeChannel(int step);
+    void playNeighbor(int step);
+    void changeVolume(int delta);
+    void toggleMute();
+    void seekTo(double fraction);
+    void refreshState();
+    void showOptions();
+    void showTrackMenu(const std::string& type);
     void toggleFullscreen();
     void togglePause();
     void seekBy(double deltaSeconds);
     void applyLayout();
     void handleBack();
-    void updateTimeLabel(double position, double duration);
-    // Mostra o OSD; agenda o auto-esconder (4s) a menos que esteja pausado —
-    // pausado, fica visível até despausar.
-    void showOsd();
 };

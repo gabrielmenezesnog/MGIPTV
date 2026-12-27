@@ -182,9 +182,11 @@ bool httpDownloadToFile(const std::string& url, const std::string& destPath, std
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFileCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    // Bem maior que o timeout padrão — é um binário de dezenas de MB, não
-    // uma resposta JSON/imagem pequena.
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 180L);
+    // Sem limite total (Wi-Fi lento baixa dezenas de MB devagar); só desiste
+    // se não conectar ou se a transferência parar.
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
     requireVerifiedHttps(curl);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "MGIPTV");
     if (onProgress) {
@@ -197,8 +199,12 @@ bool httpDownloadToFile(const std::string& url, const std::string& destPath, std
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     curl_easy_cleanup(curl);
-    fclose(file);
+    bool closed = fclose(file) == 0;
 
+    if (!closed) {
+        error = "Falha ao gravar no cartão SD (espaço insuficiente?)";
+        return false;
+    }
     if (res != CURLE_OK) {
         error = curl_easy_strerror(res);
         return false;

@@ -1,3 +1,5 @@
+#include <borealis/core/assets.hpp>
+#include <cstdlib>
 #include "player/mpv_player.hpp"
 
 #include <GLFW/glfw3.h>
@@ -40,10 +42,20 @@ bool MpvPlayer::init() {
     mpv_set_option_string(handle, "osc", "no");
     mpv_set_option_string(handle, "terminal", "no");
     mpv_set_option_string(handle, "keep-open", "yes");
+    // Caminho de desenho mais simples do mpv (sem buffers intermediários): no
+    // teste em desktop, sem isto parte das aberturas ficava com a tela preta.
+    mpv_set_option_string(handle, "gpu-dumb-mode", "yes");
     mpv_set_option_string(handle, "network-timeout", "30");
+    // Os avisos na tela são os do app; sem isso o mpv desenha a barra dele.
+    mpv_set_option_string(handle, "osd-level", "0");
     // Áudio 5.1: a saída do Switch não faz a mixagem sozinha e o canal central
     // (as vozes) se perdia. O mpv entrega estéreo já com o central somado.
     mpv_set_option_string(handle, "audio-channels", "stereo");
+
+    // No Switch a libass não enxerga fontes do sistema: sem uma própria, a
+    // legenda é escolhida mas não aparece.
+    mpv_set_option_string(handle, "sub-fonts-dir", BRLS_ASSET("subfont"));
+    mpv_set_option_string(handle, "sub-font", "DejaVu Sans");
 
     if (mpv_initialize(handle) < 0) {
         lastError = "Falha ao inicializar o mpv";
@@ -73,8 +85,12 @@ bool MpvPlayer::init() {
 
 void MpvPlayer::loadUrl(const std::string& url, double startSeconds) {
     if (!handle) return;
+    // Consome eventos do arquivo anterior antes de marcar o novo como não
+    // carregado, e não herda a pausa dele.
+    drainEvents();
     lastError.clear();
-    paused = false;
+    fileLoaded = false;
+    setPaused(false);
     if (startSeconds > 0) {
         std::string options = "start=" + std::to_string(startSeconds);
         const char* cmd[] = {"loadfile", url.c_str(), "replace", options.c_str(), nullptr};
@@ -86,7 +102,8 @@ void MpvPlayer::loadUrl(const std::string& url, double startSeconds) {
 }
 
 double MpvPlayer::getPositionSeconds() const {
-    if (!handle) return -1;
+    // Antes de abrir, o mpv ainda informa a posição do arquivo anterior.
+    if (!handle || !fileLoaded) return -1;
     double value = -1;
     if (mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &value) < 0) return -1;
     return value;
@@ -101,12 +118,73 @@ double MpvPlayer::getDurationSeconds() const {
 
 void MpvPlayer::setPaused(bool nextPaused) {
     if (!handle) return;
-    paused = nextPaused;
-    mpv_set_property_string(handle, "pause", paused ? "yes" : "no");
+    mpv_set_property_string(handle, "pause", nextPaused ? "yes" : "no");
 }
 
 bool MpvPlayer::isPaused() const {
-    return paused;
+    int value = 0;
+    return handle && mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &value) >= 0 && value;
+}
+
+bool MpvPlayer::isEnded() const {
+    int value = 0;
+    return handle && fileLoaded && mpv_get_property(handle, "eof-reached", MPV_FORMAT_FLAG, &value) >= 0 && value;
+}
+
+void MpvPlayer::setVolume(int volume) {
+    if (!handle) return;
+    double value = volume;
+    mpv_set_property(handle, "volume", MPV_FORMAT_DOUBLE, &value);
+}
+
+void MpvPlayer::setSubtitlesRaised(bool raised) {
+    if (handle) mpv_set_property_string(handle, "sub-pos", raised ? "80" : "100");
+}
+
+void MpvPlayer::setMuted(bool muted) {
+    if (handle) mpv_set_property_string(handle, "mute", muted ? "yes" : "no");
+}
+
+bool MpvPlayer::isMuted() const {
+    int value = 0;
+    return handle && mpv_get_property(handle, "mute", MPV_FORMAT_FLAG, &value) >= 0 && value;
+}
+
+std::vector<MediaTrack> MpvPlayer::tracks(const std::string& type) const {
+    std::vector<MediaTrack> result;
+    if (!handle || !fileLoaded) return result;
+    int64_t count = 0;
+    if (mpv_get_property(handle, "track-list/count", MPV_FORMAT_INT64, &count) < 0) return result;
+
+    auto text = [this](const std::string& name) {
+        char* raw = mpv_get_property_string(handle, name.c_str());
+        std::string value = raw ? raw : "";
+        if (raw) mpv_free(raw);
+        return value;
+    };
+    for (int64_t i = 0; i < count; i++) {
+        std::string prefix = "track-list/" + std::to_string(i) + "/";
+        if (text(prefix + "type") != type) continue;
+        MediaTrack track;
+        track.id = std::atoi(text(prefix + "id").c_str());
+        std::string lang = text(prefix + "lang");
+        std::string title = text(prefix + "title");
+        if (lang == "por" || lang == "pt") lang = "Português";
+        else if (lang == "eng" || lang == "en") lang = "Inglês";
+        else if (lang == "spa" || lang == "es") lang = "Espanhol";
+        else if (lang == "und") lang = "";
+        track.label = lang.empty() ? "Faixa " + std::to_string(track.id) : lang;
+        if (!title.empty()) track.label += " (" + title + ")";
+        track.selected = text(prefix + "selected") == "yes";
+        result.push_back(std::move(track));
+    }
+    return result;
+}
+
+void MpvPlayer::selectTrack(const std::string& type, int id) {
+    if (!handle) return;
+    std::string value = id > 0 ? std::to_string(id) : "no";
+    mpv_set_property_string(handle, type == "audio" ? "aid" : "sid", value.c_str());
 }
 
 bool MpvPlayer::isBuffering() const {
@@ -159,6 +237,8 @@ void MpvPlayer::drainEvents() {
     while (true) {
         mpv_event* event = mpv_wait_event(handle, 0);
         if (!event || event->event_id == MPV_EVENT_NONE) break;
+
+        if (event->event_id == MPV_EVENT_FILE_LOADED) fileLoaded = true;
 
         if (event->event_id == MPV_EVENT_END_FILE) {
             auto* endFile = static_cast<mpv_event_end_file*>(event->data);
