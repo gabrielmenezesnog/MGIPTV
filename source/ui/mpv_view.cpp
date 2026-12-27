@@ -143,6 +143,12 @@ void MpvView::draw(NVGcontext* vg, float x, float y, float width, float height, 
         mpvPlayer.render(static_cast<int>(fbo), w, h);
     }
 
+    bool nowBuffering = mpvPlayer.isBuffering();
+    if (nowBuffering != buffering) {
+        buffering = nowBuffering;
+        if (onBuffering) onBuffering(buffering);
+    }
+
     nvgSave(vg);
     NVGpaint paint = nvgImagePattern(vg, x, y, width, height, 0, nvgImage, 1.0f);
     nvgBeginPath(vg);

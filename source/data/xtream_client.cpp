@@ -1,5 +1,6 @@
 #include "data/xtream_client.hpp"
 
+#include <cstdlib>
 #include <curl/curl.h>
 
 #include <algorithm>
@@ -268,8 +269,9 @@ SeriesInfoResult getSeriesInfo(const Credentials& creds, long seriesId) {
                     ep.title = jsonFieldToString(epJson, "title");
                     ep.containerExtension = jsonFieldToString(epJson, "container_extension");
                     if (ep.containerExtension.empty()) ep.containerExtension = "mp4";
-                    const auto& epNumField = epJson.value("episode_num", nlohmann::json(0));
-                    ep.episodeNum = epNumField.is_number() ? epNumField.get<int>() : 0;
+                    // Vem como número ou como texto ("1"), conforme o provedor.
+                    ep.episodeNum = static_cast<int>(
+                        std::strtol(jsonFieldToString(epJson, "episode_num").c_str(), nullptr, 10));
                     episodes.push_back(std::move(ep));
                 }
                 result.info.episodesBySeason.push_back({seasonKey, std::move(episodes)});

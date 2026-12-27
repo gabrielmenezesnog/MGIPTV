@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <memory>
+
 #include <borealis.hpp>
 #include <functional>
 #include <vector>
@@ -22,6 +25,9 @@ class PosterRowCell : public brls::RecyclerCell {
 
   private:
     struct Slot {
+        // Muda a cada reaproveitamento da célula: imagem pedida para o item
+        // anterior não pode pintar o item novo.
+        std::shared_ptr<std::atomic<unsigned>> generation = std::make_shared<std::atomic<unsigned>>(0);
         brls::Box* box = nullptr;
         brls::Box* imageBox = nullptr;
         brls::Label* fallbackLabel = nullptr;

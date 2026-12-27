@@ -24,6 +24,13 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.1.3
+
+- **Pôster trocado** ao rolar listas rápido (erro introduzido na 1.1.0).
+- Indicador de carregamento quando o vídeo para para recarregar.
+- A programação não cobre mais o vídeo dos canais ao vivo.
+- Número dos episódios, que aparecia como "0.".
+
 ## O que mudou na 1.1.2
 
 - **Atualizador mais seguro:** agora confere o certificado HTTPS do GitHub antes

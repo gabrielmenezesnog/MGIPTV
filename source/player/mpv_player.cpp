@@ -109,6 +109,15 @@ bool MpvPlayer::isPaused() const {
     return paused;
 }
 
+bool MpvPlayer::isBuffering() const {
+    if (!handle) return false;
+    for (const char* property : {"paused-for-cache", "seeking"}) {
+        int value = 0;
+        if (mpv_get_property(handle, property, MPV_FORMAT_FLAG, &value) >= 0 && value) return true;
+    }
+    return false;
+}
+
 void MpvPlayer::stop() {
     if (!handle) return;
     mpv_command_string(handle, "stop");

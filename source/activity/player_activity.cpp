@@ -116,6 +116,13 @@ brls::View* PlayerActivity::createContentView() {
         if (item.kind == iptv::ContentKind::Live || duration <= 0) return;
         iptv::updateProgress(item.id, position, duration);
     });
+    mpvView->setOnBuffering([this](bool buffering) {
+        // Antes do primeiro quadro o "Carregando..." já está na tela.
+        if (!playbackStarted || errorLabel->getVisibility() == brls::Visibility::VISIBLE) return;
+        auto visibility = buffering ? brls::Visibility::VISIBLE : brls::Visibility::GONE;
+        loadingLabel->setVisibility(visibility);
+        loadingSpinner->setVisibility(visibility);
+    });
     mpvView->setOnError([this](const std::string& message) {
         showPlaybackError("Erro na reprodução: " + message);
     });
@@ -254,7 +261,7 @@ brls::View* PlayerActivity::createContentView() {
 
     epgBox = new brls::Box();
     epgBox->setAxis(brls::Axis::COLUMN);
-    epgBox->setPadding(12, 20, 20, 20);
+    epgBox->setPadding(8, 20, 4, 20);
 
     brls::Box* epgStatusRow = new brls::Box();
     epgStatusRow->setAxis(brls::Axis::ROW);
@@ -463,7 +470,11 @@ void PlayerActivity::populateEpgList() {
     }
     epgStatusLabel->setText("Programação");
 
+    // Só o que cabe abaixo do vídeo; mais que isso passava por cima dele.
+    constexpr size_t kVisibleListings = 4;
+    size_t shown = 0;
     for (const auto& listing : epg) {
+        if (shown++ >= kVisibleListings) break;
         brls::Box* row = new brls::Box();
         row->setAxis(brls::Axis::ROW);
         row->setPaddingTop(4);

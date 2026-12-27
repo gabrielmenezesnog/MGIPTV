@@ -27,6 +27,8 @@ class MpvPlayer {
     void loadUrl(const std::string& url, double startSeconds = 0);
     void setPaused(bool paused);
     bool isPaused() const;
+    // Esperando dados: cache vazio no meio da reprodução ou após um salto.
+    bool isBuffering() const;
     void stop();
     // Avança/volta em relação à posição atual (segundos negativos voltam).
     void seek(double deltaSeconds);

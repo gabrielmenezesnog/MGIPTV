@@ -35,6 +35,7 @@ class MpvView : public brls::View {
     void setOnError(std::function<void(const std::string& message)> callback) {
         onError = std::move(callback);
     }
+    void setOnBuffering(std::function<void(bool)> callback) { onBuffering = std::move(callback); }
 
     // Antes de `loadUrl` ser chamado (ex.: enquanto o diálogo de "continuar
     // de onde parou" ainda está na tela), `render()` do mpv já mexe em
@@ -55,6 +56,8 @@ class MpvView : public brls::View {
     int fbHeight = 0;
     std::function<void(double, double)> onProgress;
     std::function<void(const std::string&)> onError;
+    std::function<void(bool)> onBuffering;
+    bool buffering = false;
     double lastProgressReportTime = 0;
 
     void ensureFramebuffer(int width, int height);

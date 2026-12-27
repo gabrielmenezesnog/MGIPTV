@@ -176,6 +176,7 @@ void PosterRowCell::setItems(const std::vector<iptv::CatalogItem>& itemsInRow,
                               std::function<void(int slot)> onSelect) {
     for (int i = 0; i < kColumns; i++) {
         Slot& slot = slots[i];
+        unsigned wanted = ++*slot.generation;
 
         if (i >= (int)itemsInRow.size()) {
             slot.box->setVisibility(brls::Visibility::INVISIBLE);
@@ -220,7 +221,8 @@ void PosterRowCell::setItems(const std::vector<iptv::CatalogItem>& itemsInRow,
             // linha cortando o pôster.
             slot.fallbackLabel->setVisibility(brls::Visibility::GONE);
             std::string url = item.logo;
-            slot.image->setImageAsync([url](std::function<void(const std::string&, size_t)> finish) {
+            auto generation = slot.generation;
+            slot.image->setImageAsync([url, generation, wanted](std::function<void(const std::string&, size_t)> finish) {
                 {
                     std::lock_guard<std::mutex> lock(imageCacheMutex);
                     auto it = imageBytesCache.find(url);
@@ -229,8 +231,8 @@ void PosterRowCell::setItems(const std::vector<iptv::CatalogItem>& itemsInRow,
                         return;
                     }
                 }
-                iptv::runImage([url, finish](bool cancelled) {
-                    if (cancelled) {
+                iptv::runImage([url, finish, generation, wanted](bool cancelled) {
+                    if (cancelled || *generation != wanted) {
                         finish("", 0);
                         return;
                     }
@@ -245,7 +247,8 @@ void PosterRowCell::setItems(const std::vector<iptv::CatalogItem>& itemsInRow,
                             imageCacheBytes += response.body.size();
                         }
                     }
-                    finish(response.body, response.ok ? response.body.size() : 0);
+                    bool usable = response.ok && *generation == wanted;
+                    finish(response.body, usable ? response.body.size() : 0);
                 });
             });
         }
@@ -268,6 +271,7 @@ void PosterRowCell::setItems(const std::vector<iptv::CatalogItem>& itemsInRow,
 
 void PosterRowCell::prepareForReuse() {
     for (int i = 0; i < kColumns; i++) {
+        ++*slots[i].generation;
         slots[i].image->clear();
         slots[i].fallbackLabel->setVisibility(brls::Visibility::VISIBLE);
         slots[i].favoriteLabel->setVisibility(brls::Visibility::GONE);
