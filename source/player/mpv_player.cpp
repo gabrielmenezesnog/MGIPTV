@@ -41,6 +41,9 @@ bool MpvPlayer::init() {
     mpv_set_option_string(handle, "terminal", "no");
     mpv_set_option_string(handle, "keep-open", "yes");
     mpv_set_option_string(handle, "network-timeout", "30");
+    // Áudio 5.1: a saída do Switch não faz a mixagem sozinha e o canal central
+    // (as vozes) se perdia. O mpv entrega estéreo já com o central somado.
+    mpv_set_option_string(handle, "audio-channels", "stereo");
 
     if (mpv_initialize(handle) < 0) {
         lastError = "Falha ao inicializar o mpv";

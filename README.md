@@ -24,6 +24,11 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.1.1
+
+- **Vozes mudas** em filmes e séries com áudio 5.1: o áudio agora é mixado para
+  estéreo, inclusive com o console no dock.
+
 ## O que mudou na 1.1.0
 
 - **Busca consertada:** o catálogo inteiro era baixado com limite de 15 s e a
