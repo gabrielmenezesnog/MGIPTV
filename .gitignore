@@ -2,3 +2,6 @@ build-switch/
 *.nro
 *.elf
 *.nacp
+
+# Fontes proprietárias: só locais, para o teste no desktop
+resources/font/
