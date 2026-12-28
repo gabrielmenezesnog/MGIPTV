@@ -24,6 +24,10 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.3.1
+
+- O `.nro` não leva mais fontes proprietárias: o app usa as fontes do console.
+
 ## O que mudou na 1.3.0
 
 - **Interface nova:** menu lateral, grades com capas, fichas de filme e de série,
