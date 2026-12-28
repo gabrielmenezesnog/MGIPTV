@@ -2,30 +2,31 @@
 
 #include <borealis.hpp>
 #include <memory>
+#include <optional>
 
 #include "data/storage.hpp"
+#include "ui/kit.hpp"
 
-// Fase 1 — tela de login (Xtream/M3U). Ver `data/auth_repository.hpp` pro
-// fluxo de fallback auto -> Xtream -> M3U (porte de `AuthContext.tsx`).
+class LoginField;
+
+// Tela de login (Xtream/M3U).
 class LoginActivity : public brls::Activity {
   public:
-    // `prefill` pré-preenche os campos (ex.: ao deslogar, sem PIN pra
-    // recuperar as credenciais depois, digitar tudo de novo do zero seria
-    // bem chato) — sem credenciais salvas, os campos começam vazios.
+    // `prefill` preenche os campos (ex.: ao sair da conta).
     explicit LoginActivity(std::optional<iptv::StoredAuth> prefill = std::nullopt);
     ~LoginActivity() override;
 
-    CONTENT_FROM_XML_RES("activity/login.xml");
-
+    brls::View* createContentView() override;
     void onContentAvailable() override;
 
   private:
-    BRLS_BIND(brls::Label, errorLabel, "errorLabel");
-    BRLS_BIND(brls::SelectorCell, formModeCell, "formMode");
-    BRLS_BIND(brls::InputCell, serverUrlCell, "serverUrl");
-    BRLS_BIND(brls::InputCell, usernameCell, "username");
-    BRLS_BIND(brls::InputCell, passwordCell, "password");
-    BRLS_BIND(brls::Button, loginButton, "loginButton");
+    brls::Box* rootBox = nullptr;
+    std::vector<ui::Button*> modeButtons;
+    LoginField* serverField = nullptr;
+    LoginField* userField = nullptr;
+    LoginField* passwordField = nullptr;
+    brls::Label* errorLabel = nullptr;
+    ui::Button* loginButton = nullptr;
 
     int formModeIndex = 0;
     std::string serverUrl;
@@ -36,6 +37,5 @@ class LoginActivity : public brls::Activity {
 
     void submitLogin();
     void showError(const std::string& message);
-    void setBusy(bool nextBusy);
-    void updateFieldsVisibility();
+    void setMode(int mode);
 };

@@ -6,10 +6,14 @@
 #include "data/task_queue.hpp"
 #include "data/text_utils.hpp"
 #include "data/xtream_client.hpp"
-#include "ui/poster_row_cell.hpp"
+
+namespace {
+constexpr ui::GridSpec kResultPosters{7, 144, 216, 22, false, false};
+constexpr ui::GridSpec kResultChannels{7, 144, 100, 22, true, false};
+}  // namespace
 
 SearchActivity::SearchActivity(iptv::StoredAuth auth,
-                                std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> onSelect)
+                               std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> onSelect)
     : auth(std::move(auth)), onSelect(std::move(onSelect)) {
     results.resize(sectionLabels.size());
     errors.resize(sectionLabels.size());
@@ -20,104 +24,71 @@ SearchActivity::~SearchActivity() {
 }
 
 brls::View* SearchActivity::createContentView() {
-    brls::Box* rootBox = new brls::Box();
-    rootBox->setAxis(brls::Axis::COLUMN);
-    rootBox->setPadding(30, 60, 30, 60);
-    // Precisa de algo focável enquanto não há resultados, senão o B não chega
-    // a esta tela.
-    rootBox->setFocusable(true);
+    rootBox = ui::column();
+    rootBox->setBackgroundColor(ui::bg());
 
-    brls::Box* titleRow = new brls::Box();
-    titleRow->setAxis(brls::Axis::ROW);
-    titleRow->setAlignItems(brls::AlignItems::FLEX_END);
-    titleRow->setMarginBottom(16);
+    auto* body = ui::column();
+    body->setGrow(1.0f);
+    body->setPadding(24, 48, 0, 48);
 
-    brls::Label* titleLabel = new brls::Label();
-    titleLabel->setFontSize(28);
-    titleLabel->setText("Busca");
-    titleRow->addView(titleLabel);
+    field = new ui::Button(ui::icon::search, "Nome do canal, filme ou série", ui::ButtonKind::Secondary,
+                           [this]() { openKeyboard(); });
+    field->setWidth(560);
+    field->setJustifyContent(brls::JustifyContent::FLEX_START);
+    body->addView(field);
 
-    brls::Label* hintLabel = new brls::Label();
-    hintLabel->setFontSize(16);
-    hintLabel->setMarginLeft(20);
-    hintLabel->setText("L/R: trocar aba   Y: nova busca   B: voltar");
-    titleRow->addView(hintLabel);
-    rootBox->addView(titleRow);
-
-    tabsRow = new brls::Box();
-    tabsRow->setAxis(brls::Axis::ROW);
-    tabsRow->setMarginBottom(12);
-    tabsRow->setVisibility(brls::Visibility::GONE);
+    tabsRow = ui::row();
+    tabsRow->setHeight(48);
+    tabsRow->setMarginTop(8);
+    tabsRow->setVisibility(brls::Visibility::INVISIBLE);
     for (size_t i = 0; i < sectionLabels.size(); i++) {
-        brls::Button* button = (brls::Button*)brls::Button::create();
-        button->setText(sectionLabels[i]);
-        button->setWidth(240);
-        button->setMarginRight(16);
-        // Trocar de aba só de passar o foco, como na barra lateral do app.
-        button->getFocusEvent()->subscribe([this, i](brls::View*) { selectTab(i); });
-        button->registerClickAction([this, i](brls::View*) {
-            selectTab(i);
-            return true;
-        });
-        tabButtons.push_back(button);
-        tabsRow->addView(button);
+        auto* chip = new ui::Button("", sectionLabels[i], ui::ButtonKind::Chip, [this, i]() { selectTab(i); });
+        chip->onFocused = [this, i]() { selectTab(i); };
+        chip->setMarginRight(8);
+        tabButtons.push_back(chip);
+        tabsRow->addView(chip);
     }
-    rootBox->addView(tabsRow);
+    body->addView(tabsRow);
 
-    statusRow = new brls::Box();
-    statusRow->setAxis(brls::Axis::ROW);
-    statusRow->setAlignItems(brls::AlignItems::CENTER);
-    statusRow->setMarginBottom(10);
+    grid = new ui::PosterGrid(kResultPosters);
+    grid->onSelect = [this](const iptv::CatalogItem& item) {
+        if (this->onSelect) this->onSelect(item, grid->getItems());
+    };
+    body->addView(grid);
+    rootBox->addView(body);
 
-    spinner = new brls::ProgressSpinner();
-    spinner->setWidth(20);
-    spinner->setHeight(20);
-    spinner->setMarginRight(10);
-    spinner->setVisibility(brls::Visibility::GONE);
-    statusRow->addView(spinner);
-
-    statusLabel = new brls::Label();
-    statusLabel->setFontSize(18);
-    statusLabel->setText("Digite um termo para buscar...");
-    statusRow->addView(statusLabel);
-    rootBox->addView(statusRow);
-
-    resultsRecycler = new brls::RecyclerFrame();
-    resultsRecycler->setGrow(1.0f);
-    resultsRecycler->setPaddingRight(20);
-    resultsRecycler->estimatedRowHeight = 290;
-    resultsRecycler->registerCell("PosterRow", []() { return PosterRowCell::create(); });
-    resultsRecycler->setDataSource(new ResultsDataSource(this));
-    rootBox->addView(resultsRecycler);
-
+    auto* hints = new ui::HintBar();
+    hints->set({{ui::key::a, "Abrir", nullptr},
+                {ui::key::x, "Favoritar", nullptr},
+                {ui::key::y, "Nova busca", [this]() { openKeyboard(); }},
+                {std::string(ui::key::l) + ui::key::r, "Aba", nullptr},
+                {ui::key::b, "Voltar", []() { brls::Application::popActivity(); }}});
+    rootBox->addView(hints);
     return rootBox;
 }
 
 void SearchActivity::onContentAvailable() {
-    getContentView()->registerAction("Voltar", brls::BUTTON_B, [](brls::View*) {
-        brls::Application::popActivity();
-        return true;
-    });
-    getContentView()->registerAction("Nova busca", brls::BUTTON_Y, [this](brls::View*) {
-        openKeyboard();
-        return true;
-    });
-    getContentView()->registerAction("Aba anterior", brls::BUTTON_LB, [this](brls::View*) {
-        cycleTab(-1);
-        return true;
-    });
-    getContentView()->registerAction("Próxima aba", brls::BUTTON_RB, [this](brls::View*) {
-        cycleTab(1);
-        return true;
-    });
+    auto action = [this](const std::string& name, brls::ControllerButton button, std::function<void()> run) {
+        rootBox->registerAction(name, button, [run](brls::View*) {
+            run();
+            return true;
+        });
+    };
+    action("Voltar", brls::BUTTON_B, []() { brls::Application::popActivity(); });
+    action("Nova busca", brls::BUTTON_Y, [this]() { openKeyboard(); });
+    action("Aba anterior", brls::BUTTON_LB, [this]() { cycleTab(-1); });
+    action("Próxima aba", brls::BUTTON_RB, [this]() { cycleTab(1); });
 
-    // `onContentAvailable()` roda ANTES de esta Activity ser empilhada; abrir o
-    // teclado um tick depois garante que ele (e um eventual `popActivity`)
-    // atuem sobre a tela certa.
+    // `onContentAvailable()` roda antes de a tela ser empilhada: o teclado abre
+    // um tick depois.
     auto aliveFlag = alive;
     brls::delay(1, [this, aliveFlag]() {
         if (*aliveFlag) openKeyboard();
     });
+}
+
+void SearchActivity::onResume() {
+    if (searched && !searching && !grid->getItems().empty()) showTab();
 }
 
 void SearchActivity::openKeyboard() {
@@ -129,7 +100,7 @@ void SearchActivity::openKeyboard() {
             if (!*aliveFlag) return;
             runSearch(text);
         },
-        "Busca", "Nome do canal, filme ou série", 60, "");
+        "Busca", "Nome do canal, filme ou série", 60, term);
 
     // Teclado cancelado antes de qualquer busca: não há o que mostrar.
     if (!confirmed && !searched) brls::Application::popActivity();
@@ -171,16 +142,17 @@ void SearchActivity::runSearch(const std::string& text) {
     if (query.empty() || searching) return;
     searching = true;
     searched = true;
+    term = text;
+    field->setText(term);
 
     // Limpa o resultado anterior antes de buscar de novo.
-    brls::Application::giveFocus(getContentView());
+    brls::Application::giveFocus(field);
     for (auto& section : results) section.clear();
     for (auto& error : errors) error.clear();
     finishedSections = 0;
     currentTab = 0;
-    tabsRow->setVisibility(brls::Visibility::GONE);
-    resultsRecycler->reloadData();
-    updateStatus();
+    tabsRow->setVisibility(brls::Visibility::INVISIBLE);
+    grid->showLoading();
 
     auto aliveFlag = alive;
     iptv::StoredAuth authCopy = auth;
@@ -222,16 +194,12 @@ void SearchActivity::runSearch(const std::string& text) {
 }
 
 void SearchActivity::finishSection(size_t section, std::vector<iptv::CatalogItem> matches,
-                                    const std::string& error) {
+                                   const std::string& error) {
     if (section >= results.size()) return;
     results[section] = std::move(matches);
     errors[section] = error;
     finishedSections++;
-
-    if (finishedSections < sectionLabels.size()) {
-        updateStatus();
-        return;
-    }
+    if (finishedSections < sectionLabels.size()) return;
     searching = false;
     showResults();
 }
@@ -241,7 +209,7 @@ void SearchActivity::showResults() {
     for (size_t i = 0; i < results.size(); i++) {
         std::string count = std::to_string(results[i].size());
         if (results[i].size() >= kMaxResultsPerSection) count += "+";
-        tabButtons[i]->setText(sectionLabels[i] + (errors[i].empty() ? " (" + count + ")" : " (erro)"));
+        tabButtons[i]->setText(sectionLabels[i] + (errors[i].empty() ? "  " + count : "  erro"));
     }
     while (first + 1 < results.size() && results[first].empty()) first++;
     if (results[first].empty()) first = 0;
@@ -249,110 +217,36 @@ void SearchActivity::showResults() {
     tabsRow->setVisibility(brls::Visibility::VISIBLE);
     currentTab = results.size();  // força o primeiro `selectTab`
     selectTab(first);
-
-    // Se outra tela está por cima, não rouba o foco dela.
-    if (!isFocusInside(getContentView())) return;
-    if (results[first].empty()) {
-        brls::Application::giveFocus(tabButtons[first]);
-    } else {
-        tabsRow->setLastFocusedView(tabButtons[first]);
-        brls::Application::giveFocus(resultsRecycler);
-    }
+    if (ui::focusInside(rootBox)) grid->focusContent();
 }
 
 void SearchActivity::selectTab(size_t tab) {
-    if (tab >= results.size() || tab == currentTab) return;
+    if (searching || tab >= results.size() || tab == currentTab) return;
     currentTab = tab;
-    for (size_t i = 0; i < tabButtons.size(); i++) {
-        tabButtons[i]->setStyle(i == tab ? &brls::BUTTONSTYLE_PRIMARY : &brls::BUTTONSTYLE_BORDERED);
-    }
-    // Subir da grade volta para a aba ativa, não para outra.
+    for (size_t i = 0; i < tabButtons.size(); i++) tabButtons[i]->setSelected(i == tab);
     tabsRow->setLastFocusedView(tabButtons[tab]);
-    resultsRecycler->reloadData();
-    updateStatus();
+    showTab();
+}
+
+void SearchActivity::showTab() {
+    if (currentTab >= results.size()) return;
+    grid->setSpec(currentTab == 0 ? kResultChannels : kResultPosters);
+    if (!errors[currentTab].empty()) {
+        grid->showMessage(ui::icon::offline, "Falha ao buscar", errors[currentTab], "Tentar de novo",
+                          [this]() { runSearch(term); }, true);
+    } else if (results[currentTab].empty()) {
+        grid->showMessage(ui::icon::search, "Nada encontrado para \"" + term + "\"",
+                          "Tente outro nome ou confira as outras abas.", "Nova busca", [this]() { openKeyboard(); });
+    } else {
+        grid->setItems(results[currentTab]);
+    }
 }
 
 void SearchActivity::cycleTab(int step) {
     if (searching || !searched) return;
     int count = static_cast<int>(results.size());
     size_t next = static_cast<size_t>((static_cast<int>(currentTab) + step + count) % count);
-    // Tira o foco da grade antes de recarregá-la: a célula focada é reciclada.
     brls::Application::giveFocus(tabButtons[next]);
     selectTab(next);
-    if (!results[next].empty()) brls::Application::giveFocus(resultsRecycler);
-}
-
-void SearchActivity::updateStatus() {
-    spinner->setVisibility(searching ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
-
-    std::string status;
-    if (searching) {
-        status = "Buscando... " + std::to_string(finishedSections) + "/" + std::to_string(sectionLabels.size()) +
-                 " (catálogos grandes podem demorar)";
-    } else if (currentTab < results.size() && !errors[currentTab].empty()) {
-        status = "Falha ao buscar: " + errors[currentTab] + " (Y para tentar de novo)";
-    } else if (currentTab < results.size() && results[currentTab].empty()) {
-        status = "Nenhum resultado em " + sectionLabels[currentTab] + ".";
-    }
-    statusLabel->setText(status);
-    // Linha vazia não pode ocupar espaço e empurrar a grade.
-    statusRow->setVisibility(status.empty() ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
-}
-
-bool SearchActivity::isFocusInside(brls::View* container) const {
-    for (brls::View* view = brls::Application::getCurrentFocus(); view; view = view->getParent()) {
-        if (view == container) return true;
-    }
-    return false;
-}
-
-// ResultsDataSource
-
-int SearchActivity::ResultsDataSource::numberOfRows(brls::RecyclerFrame*, int) {
-    if (owner->currentTab >= owner->results.size()) return 0;
-    size_t count = owner->results[owner->currentTab].size();
-    return static_cast<int>((count + PosterRowCell::kColumns - 1) / PosterRowCell::kColumns);
-}
-
-// Cabeçalho com altura fixa e sem foco: com o padrão da lib a grade sai
-// deslocada/vazia (mesmo ajuste de `local_list_content_view.cpp`).
-std::string SearchActivity::ResultsDataSource::titleForHeader(brls::RecyclerFrame*, int) {
-    return owner->currentTab < owner->sectionLabels.size() ? owner->sectionLabels[owner->currentTab] : "";
-}
-
-float SearchActivity::ResultsDataSource::heightForHeader(brls::RecyclerFrame*, int) {
-    return 44;
-}
-
-brls::RecyclerCell* SearchActivity::ResultsDataSource::cellForHeader(brls::RecyclerFrame* recycler, int section) {
-    brls::RecyclerCell* header = brls::RecyclerDataSource::cellForHeader(recycler, section);
-    header->setHeight(44);
-    header->setFocusable(false);
-    return header;
-}
-
-brls::RecyclerCell* SearchActivity::ResultsDataSource::cellForRow(brls::RecyclerFrame* recycler,
-                                                                    brls::IndexPath index) {
-    PosterRowCell* cell = (PosterRowCell*)recycler->dequeueReusableCell("PosterRow");
-    size_t tab = owner->currentTab;
-    if (tab >= owner->results.size() || index.row < 0) return cell;
-
-    const std::vector<iptv::CatalogItem>& items = owner->results[tab];
-    size_t rowEnd = std::min((static_cast<size_t>(index.row) + 1) * PosterRowCell::kColumns, items.size());
-    size_t rowStart = std::min(static_cast<size_t>(index.row) * PosterRowCell::kColumns, rowEnd);
-    std::vector<iptv::CatalogItem> itemsInRow(items.begin() + rowStart, items.begin() + rowEnd);
-
-    SearchActivity* ownerPtr = owner;
-    cell->setItems(itemsInRow, [ownerPtr, tab, rowStart](int slot) {
-        if (tab >= ownerPtr->results.size()) return;
-        std::vector<iptv::CatalogItem>& tabItems = ownerPtr->results[tab];
-        size_t globalIndex = rowStart + static_cast<size_t>(slot);
-        if (globalIndex >= tabItems.size()) return;
-        if (ownerPtr->onSelect) ownerPtr->onSelect(tabItems[globalIndex], tabItems);
-    });
-    return cell;
-}
-
-void SearchActivity::ResultsDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath) {
-    // Seleção acontece por pôster (ver `setItems`/callback em cellForRow).
+    if (!results[next].empty()) grid->focusContent();
 }

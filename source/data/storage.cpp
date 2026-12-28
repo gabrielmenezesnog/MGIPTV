@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
 #include <sys/stat.h>
 
 #include "third_party/nlohmann/json.hpp"
@@ -43,7 +44,13 @@ std::string readFile(const char* path) {
 // Todo o estado local (sessão/favoritos/histórico) mora num único arquivo
 // JSON, com uma chave por seção — mais simples do que 3 arquivos separados,
 // já que não temos algo como localStorage aqui.
-nlohmann::json loadRoot() {
+// O arquivo é lido uma vez; as telas consultam favoritos e progresso a cada
+// pôster, e reler o cartão SD toda vez travava a rolagem.
+std::recursive_mutex rootMutex;
+nlohmann::json rootCache;
+bool rootLoaded = false;
+
+nlohmann::json readRoot() {
     std::string raw = readFile(kDataPath);
     // Gravação interrompida entre o remove e o rename: recupera o temporário.
     if (raw.empty()) raw = readFile((std::string(kDataPath) + ".tmp").c_str());
@@ -57,7 +64,19 @@ nlohmann::json loadRoot() {
     }
 }
 
+nlohmann::json loadRoot() {
+    std::lock_guard<std::recursive_mutex> lock(rootMutex);
+    if (!rootLoaded) {
+        rootCache = readRoot();
+        rootLoaded = true;
+    }
+    return rootCache;
+}
+
 void saveRoot(const nlohmann::json& root) {
+    std::lock_guard<std::recursive_mutex> lock(rootMutex);
+    rootCache = root;
+    rootLoaded = true;
     ensureDataDir();
     // Grava num temporário e só então troca: desligar o console no meio não
     // corrompe favoritos/histórico. `replace` evita exceção com nomes em
@@ -115,6 +134,7 @@ nlohmann::json favoriteItemToJson(const FavoriteItem& item) {
     if (item.streamId != 0) j["streamId"] = item.streamId;
     if (!item.containerExtension.empty()) j["containerExtension"] = item.containerExtension;
     if (!item.url.empty()) j["url"] = item.url;
+    if (item.seriesId != 0) j["seriesId"] = item.seriesId;
     return j;
 }
 
@@ -128,6 +148,7 @@ FavoriteItem favoriteItemFromJson(const nlohmann::json& j) {
     item.streamId = j.value("streamId", 0L);
     item.containerExtension = j.value("containerExtension", "");
     item.url = j.value("url", "");
+    item.seriesId = j.value("seriesId", 0L);
     return item;
 }
 
@@ -220,6 +241,7 @@ FavoriteItem toFavoriteItem(const CatalogItem& item) {
     f.streamId = item.streamId;
     f.containerExtension = item.containerExtension;
     f.url = item.m3uUrl;
+    f.seriesId = item.seriesId;
     return f;
 }
 
@@ -234,6 +256,7 @@ CatalogItem fromFavoriteItem(const FavoriteItem& f) {
     item.streamId = f.streamId;
     item.containerExtension = f.containerExtension;
     item.m3uUrl = f.url;
+    item.seriesId = f.seriesId;
     return item;
 }
 
@@ -331,6 +354,23 @@ void updateProgress(const std::string& id, double positionSeconds, double durati
     it->positionSeconds = positionSeconds;
     it->durationSeconds = durationSeconds;
     saveHistory(current);
+    if (durationSeconds > 0 && positionSeconds >= durationSeconds * 0.9 && !isWatched(id)) {
+        constexpr size_t kMaxWatched = 2000;
+        nlohmann::json root = loadRoot();
+        nlohmann::json& watched = root["watched"];
+        if (!watched.is_array()) watched = nlohmann::json::array();
+        watched.push_back(id);
+        if (watched.size() > kMaxWatched) watched.erase(watched.begin());
+        saveRoot(root);
+    }
+}
+
+bool isWatched(const std::string& id) {
+    nlohmann::json root = loadRoot();
+    auto it = root.find("watched");
+    if (it == root.end() || !it->is_array()) return false;
+    return std::any_of(it->begin(), it->end(),
+                       [&](const nlohmann::json& entry) { return entry.is_string() && entry.get<std::string>() == id; });
 }
 
 std::optional<Progress> getProgress(const std::string& id) {
@@ -346,6 +386,7 @@ std::optional<Progress> getProgress(const std::string& id) {
 void clearHistory() {
     nlohmann::json root = loadRoot();
     root.erase("history");
+    root.erase("watched");
     saveRoot(root);
 }
 

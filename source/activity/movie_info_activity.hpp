@@ -5,10 +5,10 @@
 
 #include "data/catalog_types.hpp"
 #include "data/storage.hpp"
+#include "data/xtream_client.hpp"
+#include "ui/kit.hpp"
 
-// Porte de `MovieInfo.tsx` — detalhes do filme (enredo/elenco/direção) antes
-// de tocar. Só existe no modo Xtream (M3U não tem esse endpoint, toca direto
-// — ver `catalog_activity.cpp`).
+// Ficha do filme antes de tocar (só no modo Xtream).
 class MovieInfoActivity : public brls::Activity {
   public:
     MovieInfoActivity(iptv::StoredAuth auth, iptv::CatalogItem item);
@@ -16,6 +16,7 @@ class MovieInfoActivity : public brls::Activity {
 
     brls::View* createContentView() override;
     void onContentAvailable() override;
+    void onResume() override;
 
   private:
     iptv::StoredAuth auth;
@@ -23,13 +24,18 @@ class MovieInfoActivity : public brls::Activity {
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
     brls::Box* rootBox = nullptr;
-    brls::Label* statusLabel = nullptr;
-    brls::ProgressSpinner* statusSpinner = nullptr;
-    brls::Box* detailsBox = nullptr;
-    brls::Image* posterImage = nullptr;
-    brls::Label* posterFallback = nullptr;
+    brls::Label* meta = nullptr;
+    ui::Button* playButton = nullptr;
+    ui::Button* restartButton = nullptr;
+    ui::Button* favoriteButton = nullptr;
+    brls::Box* progressRow = nullptr;
+    brls::Rectangle* progressFill = nullptr;
+    brls::Label* progressLabel = nullptr;
+    brls::Box* details = nullptr;
+    ui::Spinner* spinner = nullptr;
 
     void loadInfo();
-    void loadPoster();
-    void play();
+    void refresh();
+    void toggleFavorite();
+    void play(bool fromStart);
 };

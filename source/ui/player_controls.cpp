@@ -1,164 +1,175 @@
 #include "ui/player_controls.hpp"
 
 #include <algorithm>
-#include <cstdio>
 
 namespace {
 
-std::string formatTime(double seconds) {
-    int total = seconds > 0 && seconds < 360000 ? static_cast<int>(seconds) : 0;
-    char buf[24];
-    if (total >= 3600)
-        snprintf(buf, sizeof(buf), "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60);
-    else
-        snprintf(buf, sizeof(buf), "%02d:%02d", total / 60, total % 60);
-    return buf;
+constexpr float kBarWidth = 1280 - 2 * 48 - 2 * 80;
+
+NVGcolor white() { return nvgRGB(255, 255, 255); }
+
+// Escurece o vídeo atrás dos textos, sem uma faixa dura.
+class Gradient : public brls::Box {
+  public:
+    Gradient(int from, int to) : from(from), to(to) {}
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+              brls::FrameContext* ctx) override {
+        nvgBeginPath(vg);
+        nvgRect(vg, x, y, width, height);
+        nvgFillPaint(vg, nvgLinearGradient(vg, x, y, x, y + height, a(nvgRGBA(0, 0, 0, from)),
+                                           a(nvgRGBA(0, 0, 0, to))));
+        nvgFill(vg);
+        Box::draw(vg, x, y, width, height, style, ctx);
+    }
+
+  private:
+    int from, to;
+};
+
+brls::Box* disc(float size, NVGcolor color) {
+    auto* box = new brls::Box();
+    box->setWidth(size);
+    box->setHeight(size);
+    box->setCornerRadius(size / 2);
+    box->setBackgroundColor(color);
+    box->setAlignItems(brls::AlignItems::CENTER);
+    box->setJustifyContent(brls::JustifyContent::CENTER);
+    return box;
 }
 
-// Toque sem roubar o foco do player (o construtor simples da borealis daria
-// o foco à view tocada, e os botões do controle parariam de responder).
-void onTap(brls::View* view, std::function<void()> action) {
-    view->addGestureRecognizer(new brls::TapGestureRecognizer(
-        [action](brls::TapGestureStatus status, brls::Sound*) {
-            if (status.state == brls::GestureState::END && action) action();
-        }));
-}
-
-brls::Label* makeLabel(float size, const std::string& text) {
-    brls::Label* label = new brls::Label();
-    label->setFontSize(size);
-    label->setTextColor(nvgRGB(255, 255, 255));
-    label->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    label->setText(text);
-    return label;
+void show_(brls::View* view, bool visible) {
+    view->setVisibility(visible ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
 }
 
 }  // namespace
 
-brls::Box* PlayerControls::makeButton(const std::string& text, const std::string& key,
-                                      std::function<void()> action, brls::Label** textLabel) {
-    brls::Box* button = new brls::Box();
-    button->setAxis(brls::Axis::COLUMN);
-    button->setAlignItems(brls::AlignItems::CENTER);
-    button->setJustifyContent(brls::JustifyContent::CENTER);
-    button->setWidth(94);
-    button->setHeight(52);
-    button->setMarginLeft(3);
-    button->setMarginRight(3);
-    button->setCornerRadius(8);
-    button->setBackgroundColor(nvgRGBA(255, 255, 255, 36));
-
-    brls::Label* label = makeLabel(16, text);
-    button->addView(label);
-    brls::Label* keyLabel = makeLabel(11, key);
-    keyLabel->setTextColor(nvgRGB(2, 177, 244));
-    button->addView(keyLabel);
-    if (textLabel) *textLabel = label;
-
-    onTap(button, [this, action]() {
+brls::Box* PlayerControls::makeButton(const char* glyph, const char* key, std::function<void()> action,
+                                      ui::Icon** iconOut, bool primary) {
+    auto* holder = ui::column();
+    holder->setWidth(76);
+    holder->setAlignItems(brls::AlignItems::CENTER);
+    auto* circle = disc(primary ? 60 : 52, primary ? ui::accent() : nvgRGBA(255, 255, 255, 30));
+    auto* icon = new ui::Icon(glyph, 28, primary ? ui::onAccent() : white());
+    circle->addView(icon);
+    holder->addView(circle);
+    auto* hint = ui::label(key, 18, ui::t2());
+    hint->setMarginTop(4);
+    holder->addView(hint);
+    if (iconOut) *iconOut = icon;
+    ui::onTap(holder, [this, action]() {
         if (action) action();
         show();
     });
-    return button;
+    return holder;
 }
 
-PlayerControls::PlayerControls(bool seekable, bool hasNeighbors, Actions callbacks)
-    : actions(std::move(callbacks)) {
+PlayerControls::PlayerControls(bool live, Actions callbacks) : live(live), actions(std::move(callbacks)) {
     setAxis(brls::Axis::COLUMN);
     setPositionType(brls::PositionType::ABSOLUTE);
     setPositionTop(0);
     setPositionLeft(0);
-    setPositionRight(0);
-    setPositionBottom(0);
-    setAlignItems(brls::AlignItems::STRETCH);
+    setWidth(1280);
+    setHeight(720);
 
-    brls::Box* toastRow = new brls::Box();
-    toastRow->setHeight(56);
-    toastRow->setJustifyContent(brls::JustifyContent::CENTER);
-    toastRow->setAlignItems(brls::AlignItems::CENTER);
-    toastLabel = makeLabel(22, "");
-    toastLabel->setBackgroundColor(nvgRGBA(0, 0, 0, 190));
-    toastLabel->setCornerRadius(8);
-    toastLabel->setVisibility(brls::Visibility::GONE);
-    toastRow->addView(toastLabel);
-    addView(toastRow);
+    // Tocar no vídeo mostra ou esconde os controles.
+    auto* touch = new brls::Box();
+    touch->setPositionType(brls::PositionType::ABSOLUTE);
+    touch->setPositionTop(112);
+    touch->setPositionLeft(0);
+    touch->setWidth(1280);
+    touch->setHeight(720 - 112 - 200);
+    ui::onTap(touch, [this]() {
+        if (sticky && actions.playPause)
+            actions.playPause();
+        else
+            toggle();
+    });
+    addView(touch);
 
-    // Área central: tocar mostra/esconde a barra (ou continua, se pausado).
-    brls::Box* middle = new brls::Box();
+    top = new Gradient(200, 0);
+    top->setAxis(brls::Axis::ROW);
+    top->setHeight(112);
+    top->setPadding(20, 48, 0, 48);
+    auto* names = ui::column();
+    overline = ui::line1("", 14, ui::t2(), 900);
+    names->addView(overline);
+    title = ui::line1("", 20, white(), 900);
+    title->setMarginTop(4);
+    names->addView(title);
+    top->addView(names);
+    top->addView(ui::spacer());
+    clock = ui::label(ui::currentTime(), 16, white());
+    top->addView(clock);
+    addView(top);
+
+    auto* middle = new brls::Box();
     middle->setGrow(1.0f);
-    middle->setAxis(brls::Axis::COLUMN);
     middle->setAlignItems(brls::AlignItems::CENTER);
     middle->setJustifyContent(brls::JustifyContent::CENTER);
-    onTap(middle, [this]() {
-        if (sticky) {
-            if (actions.playPause) actions.playPause();
-        } else if (bar->getVisibility() == brls::Visibility::VISIBLE) {
-            hide();
-        } else {
-            show();
-        }
-    });
-
-    stateBox = new brls::Box();
-    stateBox->setAxis(brls::Axis::COLUMN);
-    stateBox->setAlignItems(brls::AlignItems::CENTER);
-    stateBox->setPadding(18, 34, 18, 34);
-    stateBox->setCornerRadius(14);
-    stateBox->setBackgroundColor(nvgRGBA(0, 0, 0, 170));
-    stateBox->setVisibility(brls::Visibility::GONE);
-    // Ícone de pausa desenhado: a fonte do app não tem o símbolo.
-    pauseIcon = new brls::Box();
-    pauseIcon->setMarginBottom(10);
-    for (int i = 0; i < 2; i++) {
-        brls::Rectangle* stripe = new brls::Rectangle(nvgRGB(255, 255, 255));
-        stripe->setWidth(16);
-        stripe->setHeight(56);
-        stripe->setMarginLeft(7);
-        stripe->setMarginRight(7);
-        pauseIcon->addView(stripe);
-    }
-    stateBox->addView(pauseIcon);
-    stateLabel = makeLabel(22, "Pausado");
-    stateBox->addView(stateLabel);
+    stateBox = disc(96, ui::glass());
+    stateIcon = new ui::Icon(ui::icon::pause, 48, white());
+    stateBox->addView(stateIcon);
     middle->addView(stateBox);
     addView(middle);
 
-    bar = new brls::Box();
-    bar->setAxis(brls::Axis::COLUMN);
-    bar->setAlignItems(brls::AlignItems::STRETCH);
-    bar->setPadding(8, 20, 12, 20);
-    bar->setBackgroundColor(nvgRGBA(0, 0, 0, 170));
+    bottom = new Gradient(0, 220);
+    bottom->setAxis(brls::Axis::COLUMN);
+    bottom->setHeight(200);
+    bottom->setJustifyContent(brls::JustifyContent::FLEX_END);
+    bottom->setPadding(0, 48, 20, 48);
 
-    if (seekable) {
-        timeLabel = makeLabel(16, "--:-- / --:--");
-        timeLabel->setHorizontalAlign(brls::HorizontalAlign::RIGHT);
-        bar->addView(timeLabel);
-
-        // Faixa tocável mais alta que o traço, para o dedo acertar.
-        brls::Box* track = new brls::Box();
-        track->setHeight(24);
-        track->setMarginBottom(6);
-        track->setJustifyContent(brls::JustifyContent::CENTER);
-        brls::Rectangle* background = new brls::Rectangle(nvgRGBA(255, 255, 255, 60));
-        background->setGrow(1.0f);
+    if (live) {
+        auto* info = ui::row();
+        auto* badge = ui::row();
+        badge->setHeight(24);
+        badge->setPadding(0, 8, 0, 8);
+        badge->setCornerRadius(6);
+        badge->setBackgroundColor(ui::liveRed());
+        badge->addView(ui::label("AO VIVO", 14, white()));
+        info->addView(badge);
+        nowLabel = ui::line1("", 16, white(), 1000);
+        nowLabel->setMarginLeft(12);
+        info->addView(nowLabel);
+        bottom->addView(info);
+        nextLabel = ui::line1(" ", 14, ui::t2(), 1100);
+        nextLabel->setMarginTop(8);
+        nextLabel->setMarginBottom(12);
+        bottom->addView(nextLabel);
+    } else {
+        auto* seek = ui::row();
+        seek->setHeight(32);
+        seek->setMarginBottom(12);
+        elapsed = ui::line1("--:--", 16, white(), 80);
+        seek->addView(elapsed);
+        auto* track = new brls::Box();
+        track->setWidth(kBarWidth);
+        track->setHeight(32);
+        auto* background = new brls::Rectangle(nvgRGBA(255, 255, 255, 60));
+        background->setPositionType(brls::PositionType::ABSOLUTE);
+        background->setPositionTop(13);
+        background->setPositionLeft(0);
+        background->setWidth(kBarWidth);
         background->setHeight(6);
         background->setCornerRadius(3);
         track->addView(background);
-        progressFill = new brls::Rectangle(nvgRGB(2, 177, 244));
+        progressFill = new brls::Rectangle(ui::accent());
         progressFill->setPositionType(brls::PositionType::ABSOLUTE);
-        progressFill->setPositionTop(9);
+        progressFill->setPositionTop(13);
         progressFill->setPositionLeft(0);
         progressFill->setHeight(6);
         progressFill->setWidth(0);
         progressFill->setCornerRadius(3);
         track->addView(progressFill);
-        // Filme/episódio é sempre tela cheia: largura menos as margens.
-        progressWidth = brls::Application::contentWidth - 40;
-
+        knob = disc(14, white());
+        knob->setPositionType(brls::PositionType::ABSOLUTE);
+        knob->setPositionTop(9);
+        knob->setPositionLeft(-7);
+        track->addView(knob);
         // Arrastar: só busca de verdade ao soltar.
         track->addGestureRecognizer(new brls::PanGestureRecognizer(
             [this](brls::PanGestureStatus status, brls::Sound*) {
-                if (progressWidth <= 0 || duration <= 0) return;
+                if (duration <= 0) return;
                 static float startFraction = 0;
                 if (status.state == brls::GestureState::UNSURE) return;
                 if (status.state == brls::GestureState::INTERRUPTED || status.state == brls::GestureState::FAILED) {
@@ -167,13 +178,13 @@ PlayerControls::PlayerControls(bool seekable, bool hasNeighbors, Actions callbac
                 }
                 if (status.state == brls::GestureState::START) {
                     dragging = true;
-                    startFraction = progressFill->getWidth() / progressWidth;
+                    startFraction = progressFill->getWidth() / kBarWidth;
                     show();
                 }
                 float delta = status.position.x - status.startPosition.x;
-                float fraction = std::min(1.0f, std::max(0.0f, startFraction + delta / progressWidth));
-                progressFill->setWidth(progressWidth * fraction);
-                timeLabel->setText(formatTime(fraction * duration) + " / " + formatTime(duration));
+                float fraction = std::min(1.0f, std::max(0.0f, startFraction + delta / kBarWidth));
+                setProgress(fraction);
+                elapsed->setText(ui::clockTime(fraction * duration));
                 if (status.state == brls::GestureState::END) {
                     dragging = false;
                     if (actions.seekTo) actions.seekTo(fraction);
@@ -181,53 +192,148 @@ PlayerControls::PlayerControls(bool seekable, bool hasNeighbors, Actions callbac
                 }
             },
             brls::PanAxis::HORIZONTAL));
-        bar->addView(track);
+        seek->addView(track);
+        total = ui::line1("--:--", 16, white(), 80);
+        total->setHorizontalAlign(brls::HorizontalAlign::RIGHT);
+        seek->addView(total);
+        bottom->addView(seek);
     }
 
-    brls::Box* row = new brls::Box();
-    row->setJustifyContent(brls::JustifyContent::CENTER);
-    if (hasNeighbors) row->addView(makeButton("Anterior", "L", actions.previous));
-    if (seekable) row->addView(makeButton("-30 s", "Esquerda", actions.rewind));
-    row->addView(makeButton("Pausar", "A", actions.playPause, &playLabel));
-    if (seekable) row->addView(makeButton("+30 s", "Direita", actions.forward));
-    if (hasNeighbors) row->addView(makeButton("Próximo", "R", actions.next));
-    row->addView(makeButton("Vol -", "ZL", actions.volumeDown));
-    row->addView(makeButton("Vol +", "ZR", actions.volumeUp));
-    row->addView(makeButton("Mudo", "-", actions.mute, &muteLabel));
-    row->addView(makeButton("Áudio/Leg.", "X", actions.options));
-    bar->addView(row);
+    auto* buttons = ui::row();
+    buttons->setAlignItems(brls::AlignItems::FLEX_START);
+    buttons->setJustifyContent(brls::JustifyContent::CENTER);
+    previousButton = makeButton(ui::icon::previous, ui::key::l, actions.previous);
+    buttons->addView(previousButton);
+    if (!live) buttons->addView(makeButton(ui::icon::rewind, ui::key::left, actions.rewind));
+    buttons->addView(makeButton(ui::icon::pause, ui::key::a, actions.playPause, &playIcon, true));
+    if (!live) buttons->addView(makeButton(ui::icon::forward, ui::key::right, actions.forward));
+    nextButton = makeButton(ui::icon::next, ui::key::r, actions.next);
+    buttons->addView(nextButton);
+    auto* volume = makeButton(ui::icon::volume, ui::key::minus, actions.mute, &muteIcon);
+    volume->setMarginLeft(48);
+    buttons->addView(volume);
+    buttons->addView(makeButton(ui::icon::captions, ui::key::y, actions.options));
+    buttons->addView(makeButton(ui::icon::heartEmpty, ui::key::x, actions.favorite, &favoriteIcon));
+    bottom->addView(buttons);
+    addView(bottom);
 
-    bar->setVisibility(brls::Visibility::INVISIBLE);
-    addView(bar);
+    toastLabel = ui::label("", 16, white());
+    toastLabel->setPositionType(brls::PositionType::ABSOLUTE);
+    toastLabel->setPositionTop(88);
+    toastLabel->setPositionLeft(440);
+    toastLabel->setWidth(400);
+    toastLabel->setHeight(40);
+    toastLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    toastLabel->setBackgroundColor(ui::glass());
+    toastLabel->setCornerRadius(20);
+    toastLabel->setSingleLine(true);
+    show_(toastLabel, false);
+    addView(toastLabel);
+
+    nextCard = ui::column();
+    nextCard->setPositionType(brls::PositionType::ABSOLUTE);
+    nextCard->setPositionRight(48);
+    nextCard->setPositionBottom(200);
+    nextCard->setWidth(400);
+    nextCard->setPadding(16, 20, 16, 20);
+    nextCard->setCornerRadius(16);
+    nextCard->setBackgroundColor(ui::glass());
+    nextCountdown = ui::label("", 14, ui::t2());
+    nextCard->addView(nextCountdown);
+    nextTitle = ui::line1("", 18, white(), 360);
+    nextTitle->setMarginTop(6);
+    nextCard->addView(nextTitle);
+    auto* choices = ui::row();
+    choices->setMarginTop(10);
+    auto* watch = ui::label(std::string(ui::key::a) + " Assistir agora", 16, ui::accent());
+    ui::onTap(watch, [this]() {
+        if (actions.next) actions.next();
+    });
+    choices->addView(watch);
+    auto* cancel = ui::label(std::string(ui::key::b) + " Cancelar", 16, ui::t2());
+    cancel->setMarginLeft(24);
+    ui::onTap(cancel, [this]() {
+        if (actions.cancelNext) actions.cancelNext();
+    });
+    choices->addView(cancel);
+    nextCard->addView(choices);
+    show_(nextCard, false);
+    addView(nextCard);
+
+    show_(stateBox, false);
+    setBarVisible(false);
 }
 
 PlayerControls::~PlayerControls() {
     *alive = false;
 }
 
-void PlayerControls::setTime(double position, double total) {
-    duration = total;
-    if (!timeLabel || dragging) return;
-    timeLabel->setText(formatTime(position) + " / " + (total > 0 ? formatTime(total) : "--:--"));
-    double ratio = total > 0 ? std::min(1.0, std::max(0.0, position / total)) : 0.0;
-    progressFill->setWidth(progressWidth * static_cast<float>(ratio));
+void PlayerControls::setTitle(const std::string& over, const std::string& text) {
+    overline->setText(over);
+    title->setText(text);
+}
+
+void PlayerControls::setProgramme(const std::string& now, const std::string& next) {
+    if (!nowLabel) return;
+    nowLabel->setText(now);
+    nextLabel->setText(next.empty() ? " " : next);
+}
+
+void PlayerControls::setNeighbors(bool any, bool hasPrevious, bool hasNext) {
+    // Sem lista, os botões somem: nunca há botão que não faz nada.
+    show_(previousButton, any);
+    show_(nextButton, any);
+    previousButton->setAlpha(hasPrevious ? 1.0f : 0.35f);
+    nextButton->setAlpha(hasNext ? 1.0f : 0.35f);
+}
+
+void PlayerControls::setProgress(float fraction) {
+    progressFill->setWidth(kBarWidth * fraction);
+    knob->setPositionLeft(kBarWidth * fraction - 7);
+}
+
+void PlayerControls::setTime(double position, double length) {
+    duration = length;
+    if (!elapsed || dragging) return;
+    elapsed->setText(ui::clockTime(position));
+    total->setText(length > 0 ? ui::clockTime(length) : "--:--");
+    double ratio = length > 0 ? std::min(1.0, std::max(0.0, position / length)) : 0.0;
+    setProgress(static_cast<float>(ratio));
 }
 
 void PlayerControls::setState(bool paused, bool ended, bool muted) {
     bool wasSticky = sticky;
     sticky = paused || ended;
-    playLabel->setText(ended ? "Rever" : paused ? "Continuar" : "Pausar");
-    muteLabel->setText(muted ? "Com som" : "Mudo");
-    pauseIcon->setVisibility(ended ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
-    stateLabel->setText(ended ? "Fim do vídeo" : "Pausado");
-    stateBox->setVisibility(sticky ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
+    playIcon->setText(ended ? ui::icon::restart : paused ? ui::icon::play : ui::icon::pause);
+    stateIcon->setText(ended ? ui::icon::restart : ui::icon::pause);
+    muteIcon->setText(muted ? ui::icon::mute : ui::icon::volume);
+    show_(stateBox, sticky);
     if (sticky != wasSticky) show();
 }
 
+void PlayerControls::setFavorite(bool favorite) {
+    favoriteIcon->setText(favorite ? ui::icon::heart : ui::icon::heartEmpty);
+    favoriteIcon->setTextColor(favorite ? ui::danger() : white());
+}
+
+void PlayerControls::showNextCard(const std::string& name, int seconds) {
+    nextCountdown->setText("A seguir em " + std::to_string(seconds) + " s");
+    nextTitle->setText(name);
+    show_(nextCard, true);
+}
+
+void PlayerControls::hideNextCard() { show_(nextCard, false); }
+
+bool PlayerControls::isNextCardShown() { return nextCard->getVisibility() == brls::Visibility::VISIBLE; }
+
 void PlayerControls::setBarVisible(bool visible) {
-    bar->setVisibility(visible ? brls::Visibility::VISIBLE : brls::Visibility::INVISIBLE);
+    auto visibility = visible ? brls::Visibility::VISIBLE : brls::Visibility::INVISIBLE;
+    top->setVisibility(visibility);
+    bottom->setVisibility(visibility);
     if (actions.barVisible) actions.barVisible(visible);
 }
+
+bool PlayerControls::isBarShown() { return bottom->getVisibility() == brls::Visibility::VISIBLE; }
 
 void PlayerControls::show() {
     setBarVisible(true);
@@ -248,14 +354,30 @@ void PlayerControls::hide() {
     if (!sticky) setBarVisible(false);
 }
 
+void PlayerControls::toggle() {
+    if (isBarShown())
+        hide();
+    else
+        show();
+}
+
 void PlayerControls::toast(const std::string& message) {
-    toastLabel->setText("  " + message + "  ");
-    toastLabel->setVisibility(brls::Visibility::VISIBLE);
+    toastLabel->setText(message);
+    show_(toastLabel, true);
     if (toastToken != 0) brls::cancelDelay(toastToken);
     auto aliveFlag = alive;
-    toastToken = brls::delay(1500, [this, aliveFlag]() {
+    toastToken = brls::delay(1800, [this, aliveFlag]() {
         if (!*aliveFlag) return;
         toastToken = 0;
-        toastLabel->setVisibility(brls::Visibility::GONE);
+        show_(toastLabel, false);
     });
+}
+
+void PlayerControls::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+                          brls::FrameContext* ctx) {
+    if (isBarShown()) {
+        std::string now = ui::currentTime();
+        if (now != clock->getFullText()) clock->setText(now);
+    }
+    Box::draw(vg, x, y, width, height, style, ctx);
 }

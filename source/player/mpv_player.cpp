@@ -6,6 +6,8 @@
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
 
+#include <borealis/core/thread.hpp>
+
 namespace iptv {
 
 namespace {
@@ -20,7 +22,13 @@ MpvPlayer::MpvPlayer() = default;
 
 MpvPlayer::~MpvPlayer() {
     if (renderContext) mpv_render_context_free(renderContext);
-    if (handle) mpv_terminate_destroy(handle);
+    // Encerrar espera a rede fechar; fora da thread da tela, voltar do player
+    // não congela.
+    if (handle) {
+        mpv_handle* closing = handle;
+        mpv_command_string(closing, "stop");
+        brls::async([closing]() { mpv_terminate_destroy(closing); });
+    }
 }
 
 bool MpvPlayer::init() {
@@ -38,6 +46,16 @@ bool MpvPlayer::init() {
     // está conseguindo escrever na textura OpenGL nesse caminho específico.
     // Se isso resolver, dá pra investigar reativar com mais configuração.
     mpv_set_option_string(handle, "hwdec", "no");
+    // Sem decodificação por hardware, um 1080p pesado passa do que o console
+    // decodifica: sem descartar quadros o vídeo fica cada vez mais atrás do
+    // áudio até congelar, depois de vários minutos.
+    mpv_set_option_string(handle, "framedrop", "decoder+vo");
+    mpv_set_option_string(handle, "vd-lavc-threads", "4");
+    mpv_set_option_string(handle, "vd-lavc-fast", "yes");
+    mpv_set_option_string(handle, "vd-lavc-skiploopfilter", "nonref");
+    // O padrão (150 MB + 50 MB) pesa na memória de um homebrew.
+    mpv_set_option_string(handle, "demuxer-max-bytes", "64MiB");
+    mpv_set_option_string(handle, "demuxer-max-back-bytes", "16MiB");
     // Sem interface OSD/terminal — a UI é toda nossa (borealis).
     mpv_set_option_string(handle, "osc", "no");
     mpv_set_option_string(handle, "terminal", "no");
@@ -116,6 +134,12 @@ double MpvPlayer::getDurationSeconds() const {
     return value;
 }
 
+double MpvPlayer::getAvSyncSeconds() const {
+    if (!handle || !fileLoaded) return 0;
+    double value = 0;
+    return mpv_get_property(handle, "avsync", MPV_FORMAT_DOUBLE, &value) < 0 ? 0 : value;
+}
+
 void MpvPlayer::setPaused(bool nextPaused) {
     if (!handle) return;
     mpv_set_property_string(handle, "pause", nextPaused ? "yes" : "no");
@@ -138,7 +162,7 @@ void MpvPlayer::setVolume(int volume) {
 }
 
 void MpvPlayer::setSubtitlesRaised(bool raised) {
-    if (handle) mpv_set_property_string(handle, "sub-pos", raised ? "80" : "100");
+    if (handle) mpv_set_property_string(handle, "sub-pos", raised ? "74" : "100");
 }
 
 void MpvPlayer::setMuted(bool muted) {
@@ -224,7 +248,10 @@ void MpvPlayer::render(int fbo, int width, int height) {
 
     // Vídeo apareceu de ponta cabeça com flipY=1 no teste real — invertido.
     int flipY = 0;
+    // Não segurar a thread da tela esperando a hora do quadro.
+    int blockForTargetTime = 0;
     mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockForTargetTime},
         {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
         {MPV_RENDER_PARAM_FLIP_Y, &flipY},
         {MPV_RENDER_PARAM_INVALID, nullptr},
@@ -243,7 +270,9 @@ void MpvPlayer::drainEvents() {
         if (event->event_id == MPV_EVENT_END_FILE) {
             auto* endFile = static_cast<mpv_event_end_file*>(event->data);
             if (endFile && endFile->reason == MPV_END_FILE_REASON_ERROR) {
-                lastError = mpv_error_string(endFile->error);
+                lastError = endFile->error == MPV_ERROR_LOADING_FAILED
+                                ? "O servidor não respondeu ou o vídeo não existe."
+                                : "Este vídeo não pôde ser aberto neste console.";
             }
         }
     }

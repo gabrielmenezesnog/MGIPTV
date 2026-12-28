@@ -38,6 +38,7 @@ struct FavoriteItem {
     long streamId = 0;
     std::string containerExtension;
     std::string url;  // m3uUrl, quando aplicável
+    long seriesId = 0;
 };
 
 FavoriteItem toFavoriteItem(const CatalogItem& item);
@@ -69,6 +70,8 @@ struct Progress {
     double durationSeconds = 0;
 };
 std::optional<Progress> getProgress(const std::string& id);
+// Concluídos (90% ou mais) ficam guardados mesmo depois de sair do histórico.
+bool isWatched(const std::string& id);
 void clearHistory();
 void removeHistoryItem(const std::string& id);
 void replaceHistory(const std::vector<HistoryEntry>& entries);

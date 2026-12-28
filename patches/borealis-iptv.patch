@@ -1,5 +1,5 @@
 diff --git a/library/include/borealis/views/recycler.hpp b/library/include/borealis/views/recycler.hpp
-index a29b532..3e9db46 100644
+index a29b5324..3e9db468 100644
 --- a/library/include/borealis/views/recycler.hpp
 +++ b/library/include/borealis/views/recycler.hpp
 @@ -257,6 +257,11 @@ class RecyclerFrame : public ScrollingFrame
@@ -15,7 +15,7 @@ index a29b532..3e9db46 100644
  
      void cacheCellFrames();
 diff --git a/library/include/borealis/views/tab_frame.hpp b/library/include/borealis/views/tab_frame.hpp
-index c8ea147..609e701 100644
+index c8ea1477..609e7012 100644
 --- a/library/include/borealis/views/tab_frame.hpp
 +++ b/library/include/borealis/views/tab_frame.hpp
 @@ -19,6 +19,7 @@
@@ -56,7 +56,7 @@ index c8ea147..609e701 100644
      View* activeTab = nullptr;
  };
 diff --git a/library/lib/core/box.cpp b/library/lib/core/box.cpp
-index 732b3f8..e3ab7d0 100644
+index 732b3f82..e3ab7d00 100644
 --- a/library/lib/core/box.cpp
 +++ b/library/lib/core/box.cpp
 @@ -217,6 +217,14 @@ void Box::removeView(View* view, bool free)
@@ -75,7 +75,7 @@ index 732b3f8..e3ab7d0 100644
      if (!view->isDetached())
          YGNodeRemoveChild(this->ygNode, view->getYGNode());
 diff --git a/library/lib/core/style.cpp b/library/lib/core/style.cpp
-index acc310a..0ac9f3d 100644
+index acc310a4..0ac9f3db 100644
 --- a/library/lib/core/style.cpp
 +++ b/library/lib/core/style.cpp
 @@ -64,7 +64,7 @@ static StyleValues styleValues = {
@@ -97,7 +97,7 @@ index acc310a..0ac9f3d 100644
      { "brls/sidebar/item_height", 70.0f },
      { "brls/sidebar/item_accent_margin_top_bottom", 9.0f },
 diff --git a/library/lib/platforms/switch/switch_font.cpp b/library/lib/platforms/switch/switch_font.cpp
-index 3bba889..c51ec3c 100644
+index 3bba8891..c51ec3ce 100644
 --- a/library/lib/platforms/switch/switch_font.cpp
 +++ b/library/lib/platforms/switch/switch_font.cpp
 @@ -45,6 +45,12 @@ void SwitchFontLoader::loadFonts()
@@ -114,20 +114,17 @@ index 3bba889..c51ec3c 100644
      else
      {
 diff --git a/library/lib/platforms/switch/switch_wrapper.c b/library/lib/platforms/switch/switch_wrapper.c
-index 3faad3b..2db155f 100644
+index 3faad3b4..2f040782 100644
 --- a/library/lib/platforms/switch/switch_wrapper.c
 +++ b/library/lib/platforms/switch/switch_wrapper.c
-@@ -22,11 +22,22 @@
+@@ -22,11 +22,19 @@
  
  static int nxlink_sock = -1;
  
-+// Patch local (IPTV Player): aplica atualização pendente do atualizador
-+// automático (source/data/updater.cpp) ANTES do romfsInit() logo abaixo —
-+// enquanto o app está rodando, romfsInit() mantém um handle de arquivo
-+// aberto no .nro atual pra ler os recursos embutidos (fontes/imagens), e
-+// o cartão SD (FAT) recusa apagar/renomear um arquivo com handle aberto.
-+// Aqui, no início do PRÓXIMO processo, o romfs ainda não foi montado —
-+// é a única janela seguro pra trocar o arquivo.
++// Patch local (MGIPTV): aplica a atualização baixada (source/data/updater.cpp).
++// Com o romfs montado o .nro fica aberto e o cartão SD recusa renomeá-lo, então
++// a troca roda depois do romfsExit() ao fechar e, como reserva, antes do
++// romfsInit() na abertura.
 +extern void iptv_apply_pending_update(void);
 +
  void userAppInit()
@@ -140,8 +137,18 @@ index 3faad3b..2db155f 100644
      // Init network
      SocketInitConfig cfg = *(socketGetDefaultInitConfig());
      AppletType at        = appletGetAppletType();
+@@ -75,6 +83,9 @@ void userAppExit()
+ 
+     romfsExit();
+ 
++    // O .nro já está livre: troca agora, para a próxima abertura já ser a nova.
++    iptv_apply_pending_update();
++
+     if (nxlink_sock != -1)
+         close(nxlink_sock);
+ 
 diff --git a/library/lib/views/recycler.cpp b/library/lib/views/recycler.cpp
-index 8e6acb3..4037419 100644
+index 8e6acb30..40374199 100644
 --- a/library/lib/views/recycler.cpp
 +++ b/library/lib/views/recycler.cpp
 @@ -267,7 +267,12 @@ void RecyclerFrame::reloadData()
@@ -214,7 +221,7 @@ index 8e6acb3..4037419 100644
  
  void RecyclerFrame::cellsRecyclingLoop()
 diff --git a/library/lib/views/tab_frame.cpp b/library/lib/views/tab_frame.cpp
-index 2c0eec8..06cdad5 100644
+index 2c0eec8e..06cdad5c 100644
 --- a/library/lib/views/tab_frame.cpp
 +++ b/library/lib/views/tab_frame.cpp
 @@ -31,10 +31,68 @@ const std::string tabFrameContentXML = R"xml(

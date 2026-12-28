@@ -1,196 +1,160 @@
 #include "ui/catalog_content_view.hpp"
 
 #include <algorithm>
-#include <chrono>
-#include <ctime>
-#include <iomanip>
 #include <random>
-#include <sstream>
 
 #include "data/task_queue.hpp"
 #include "data/xtream_client.hpp"
-#include "ui/list_cell.hpp"
-#include "ui/poster_row_cell.hpp"
 
-CatalogContentView::CatalogContentView(iptv::StoredAuth auth, iptv::ContentTab tab,
-                                        std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> onSelect)
+namespace {
+
+class CategoryCell : public brls::RecyclerCell {
+  public:
+    CategoryCell() {
+        setAxis(brls::Axis::ROW);
+        setAlignItems(brls::AlignItems::CENTER);
+        setHeight(48);
+        setPadding(0, 12, 0, 16);
+        setCornerRadius(10);
+        setHighlightCornerRadius(14);
+        setFocusable(true);
+        name = ui::line1("", 16, ui::t2(), 200);
+        addView(name);
+    }
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+              brls::FrameContext* ctx) override {
+        bool selected = isSelected && isSelected(getIndexPath().row);
+        if (selected) {
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, x, y, width, height, 10);
+            nvgFillColor(vg, a(ui::accentSoft()));
+            nvgFill(vg);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, x, y + 12, 3, height - 24, 1.5f);
+            nvgFillColor(vg, a(ui::accent()));
+            nvgFill(vg);
+        }
+        if (selected != painted) {
+            painted = selected;
+            name->setTextColor(selected ? ui::accent() : ui::t2());
+        }
+        Box::draw(vg, x, y, width, height, style, ctx);
+    }
+
+    void onFocusGained() override {
+        RecyclerCell::onFocusGained();
+        if (onFocused) onFocused(getIndexPath().row);
+    }
+
+    brls::Label* name;
+    std::function<bool(int)> isSelected;
+    std::function<void(int)> onFocused;
+
+  private:
+    bool painted = false;
+};
+
+}  // namespace
+
+class CatalogContentView::Categories : public brls::RecyclerDataSource {
+  public:
+    explicit Categories(CatalogContentView* owner) : owner(owner) {}
+
+    int numberOfRows(brls::RecyclerFrame*, int) override { return static_cast<int>(owner->categories.size()); }
+    float heightForRow(brls::RecyclerFrame*, brls::IndexPath) override { return 48; }
+
+    brls::RecyclerCell* cellForRow(brls::RecyclerFrame* recycler, brls::IndexPath index) override {
+        auto* cell = static_cast<CategoryCell*>(recycler->dequeueReusableCell("Category"));
+        bool valid = index.row >= 0 && static_cast<size_t>(index.row) < owner->categories.size();
+        cell->name->setText(valid ? owner->categories[index.row].name : "");
+        CatalogContentView* view = owner;
+        cell->isSelected = [view](int row) { return row == view->selected; };
+        cell->onFocused = [view](int row) {
+            // Carrega quando o foco para na categoria.
+            unsigned token = ++view->focusToken;
+            std::shared_ptr<std::atomic<unsigned>> alive = view->request;
+            view->ptrLock();
+            brls::delay(350, [view, token, row]() {
+                if (token == view->focusToken) view->selectCategory(row);
+                view->ptrUnlock();
+            });
+        };
+        return cell;
+    }
+
+    void didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath index) override {
+        ++owner->focusToken;
+        owner->selectCategory(index.row);
+        owner->grid->focusContent();
+    }
+
+  private:
+    CatalogContentView* owner;
+};
+
+CatalogContentView::CatalogContentView(iptv::StoredAuth auth, iptv::ContentTab tab, OnSelect onSelect,
+                                       std::function<void()> onSearch)
     : auth(std::move(auth)), tab(tab), isM3u(this->auth.mode == iptv::AuthMode::M3u), onSelect(std::move(onSelect)) {
-    // `grow`/stretch (não percentage) é o padrão que a própria borealis usa
-    // em todo lugar pra preencher espaço disponível — ver histórico de bugs
-    // no plano antes de mexer nisso de novo.
-    this->setAxis(brls::Axis::COLUMN);
+    setAxis(brls::Axis::COLUMN);
 
-    // Header acima das colunas de categorias/itens: "Surpreenda-me" (quando
-    // aplicável) à esquerda, bateria/wifi/relógio à direita (reaproveitando
-    // os mesmos widgets que `brls::BottomBar` usa no rodapé padrão da
-    // borealis). A busca em si mora em `SearchActivity` (botão R, registrado
-    // globalmente por `CatalogActivity`) — não tem mais campo aqui.
-    brls::Box* headerBox = new brls::Box();
-    headerBox->setAxis(brls::Axis::ROW);
-    headerBox->setHeight(70);
-    headerBox->setAlignItems(brls::AlignItems::CENTER);
-    headerBox->setPadding(0, 20, 0, 20);
-
-    // Logo (mesma usada na tela de login) — dá identidade de marca também
-    // depois do login, não só na primeira tela que o usuário vê.
-    brls::Image* logo = new brls::Image();
-    logo->setWidth(brls::View::AUTO);
-    logo->setHeight(40);
-    logo->setMarginRight(16);
-    logo->setImageFromRes("img/logo_header.png");
-    headerBox->addView(logo);
-
-    // "Surpreenda-me": só faz sentido na aba Filmes, sorteando entre todos
-    // os filmes do provedor — porte de `ContentGrid.tsx`/`CatalogContext.tsx`.
+    const char* title = isM3u                             ? "Canais"
+                        : tab == iptv::ContentTab::Vod    ? "Filmes"
+                        : tab == iptv::ContentTab::Series ? "Séries"
+                                                          : "Ao Vivo";
+    header = new ui::Header(title);
     if (!isM3u && tab == iptv::ContentTab::Vod) {
-        brls::Button* surpriseButton = (brls::Button*)brls::Button::create();
-        surpriseButton->setText("Surpreenda-me");
-        surpriseButton->registerClickAction([this](brls::View*) {
-            pickSurpriseVod();
+        surprise = new ui::Button(ui::icon::dice, "Surpreenda-me", ui::ButtonKind::Chip, [this]() { pickSurprise(); });
+        header->addAction(surprise);
+    }
+    header->addAction(new ui::Button(ui::icon::search, "Buscar", ui::ButtonKind::Chip, std::move(onSearch)));
+    addView(header);
+
+    auto* body = new brls::Box();
+    body->setAxis(brls::Axis::ROW);
+    body->setGrow(1.0f);
+
+    sidebar = ui::column();
+    sidebar->setWidth(256);
+    sidebar->setPadding(0, 12, 0, 12);
+    list = new brls::RecyclerFrame();
+    list->setGrow(1.0f);
+    list->setPadding(6, 8, 6, 4);
+    list->estimatedRowHeight = 48;
+    list->registerCell("Category", []() { return new CategoryCell(); });
+    list->setDataSource(new Categories(this));
+    // Uma RecyclerFrame vazia e visível cria células sem parar (borealis).
+    list->setVisibility(brls::Visibility::INVISIBLE);
+    sidebar->addView(list);
+    listPane = new ui::StatusPane();
+    sidebar->addView(listPane);
+    body->addView(sidebar);
+
+    grid = new ui::PosterGrid(!isM3u && tab == iptv::ContentTab::Live ? ui::kChannels
+                              : isM3u                                 ? ui::kChannels
+                                                                      : ui::kPosters);
+    grid->onSelect = [this](const iptv::CatalogItem& item) {
+        if (this->onSelect) this->onSelect(item, grid->getItems());
+    };
+    body->addView(grid);
+    addView(body);
+
+    for (auto button : {std::make_pair(brls::BUTTON_LB, -1), std::make_pair(brls::BUTTON_RB, 1)}) {
+        int step = button.second;
+        registerAction("Categoria", button.first, [this, step](brls::View*) {
+            stepCategory(step);
             return true;
         });
-        headerBox->addView(surpriseButton);
     }
 
-    brls::Box* statusBox = new brls::Box();
-    statusBox->setAxis(brls::Axis::ROW);
-    statusBox->setAlignItems(brls::AlignItems::CENTER);
-    statusBox->setGrow(1.0f);
-    statusBox->setJustifyContent(brls::JustifyContent::FLEX_END);
-
-    brls::Platform* platform = brls::Application::getPlatform();
-
-    brls::View* battery = brls::BatteryWidget::create();
-    battery->setMarginRight(21);
-    battery->setVisibility(platform->canShowBatteryLevel() ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
-    statusBox->addView(battery);
-
-    brls::View* wireless = brls::WirelessWidget::create();
-    wireless->setMarginRight(21);
-    wireless->setVisibility(platform->canShowWirelessLevel() ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
-    statusBox->addView(wireless);
-
-    clockLabel = new brls::Label();
-    clockLabel->setFontSize(21.5f);
-    clockLabel->setVerticalAlign(brls::VerticalAlign::CENTER);
-    statusBox->addView(clockLabel);
-
-    headerBox->addView(statusBox);
-    this->addView(headerBox);
-
-    // Linha com as colunas de categorias (esquerda) + itens (direita).
-    contentRow = new brls::Box();
-    contentRow->setAxis(brls::Axis::ROW);
-    contentRow->setGrow(1.0f);
-
-    // Coluna da esquerda: categorias.
-    brls::Box* categoriesBox = new brls::Box();
-    categoriesBox->setAxis(brls::Axis::COLUMN);
-    categoriesBox->setWidth(280);
-
-    brls::Box* categoriesStatusRow = new brls::Box();
-    categoriesStatusRow->setAxis(brls::Axis::ROW);
-    categoriesStatusRow->setAlignItems(brls::AlignItems::CENTER);
-    categoriesStatusRow->setMargins(10, 10, 0, 10);
-
-    categoriesSpinner = new brls::ProgressSpinner();
-    categoriesSpinner->setWidth(20);
-    categoriesSpinner->setHeight(20);
-    categoriesSpinner->setMarginRight(10);
-    categoriesStatusRow->addView(categoriesSpinner);
-
-    categoriesStatusLabel = new brls::Label();
-    categoriesStatusLabel->setFontSize(16);
-    categoriesStatusLabel->setText("Carregando...");
-    categoriesStatusRow->addView(categoriesStatusLabel);
-    categoriesBox->addView(categoriesStatusRow);
-
-    categoriesRecycler = new brls::RecyclerFrame();
-    categoriesRecycler->setGrow(1.0f);
-    // A borealis desenha a barra de rolagem ~14-18px da borda direita — sem
-    // esse respiro, o destaque de foco (que ignora recorte/scissor de
-    // propósito, ver View::drawHighlight) fica desenhado por cima dela.
-    categoriesRecycler->setPaddingRight(20);
-    categoriesRecycler->estimatedRowHeight = 42;
-    categoriesRecycler->registerCell("Cell", []() { return ListCell::create(); });
-    categoriesRecycler->setDataSource(new CategoriesDataSource(this));
-    categoriesBox->addView(categoriesRecycler);
-    contentRow->addView(categoriesBox);
-
-    // Coluna da direita: grade de pôsteres da categoria selecionada.
-    brls::Box* itemsBox = new brls::Box();
-    itemsBox->setAxis(brls::Axis::COLUMN);
-    itemsBox->setGrow(1.0f);
-    itemsBox->setPadding(10, 10, 10, 10);
-
-    brls::Box* itemsStatusRow = new brls::Box();
-    itemsStatusRow->setAxis(brls::Axis::ROW);
-    itemsStatusRow->setAlignItems(brls::AlignItems::CENTER);
-
-    itemsSpinner = new brls::ProgressSpinner();
-    itemsSpinner->setWidth(24);
-    itemsSpinner->setHeight(24);
-    itemsSpinner->setMarginRight(12);
-    itemsSpinner->setVisibility(brls::Visibility::GONE);
-    itemsStatusRow->addView(itemsSpinner);
-
-    itemsStatusLabel = new brls::Label();
-    itemsStatusLabel->setFontSize(20);
-    itemsStatusRow->addView(itemsStatusLabel);
-    itemsBox->addView(itemsStatusRow);
-
-    itemsRecycler = new brls::RecyclerFrame();
-    itemsRecycler->setGrow(1.0f);
-    itemsRecycler->setPaddingRight(20);
-    itemsRecycler->estimatedRowHeight = 290;
-    itemsRecycler->registerCell("PosterRow", []() { return PosterRowCell::create(); });
-    itemsRecycler->setDataSource(new ItemsDataSource(this));
-    itemsBox->addView(itemsRecycler);
-    contentRow->addView(itemsBox);
-
-    this->addView(contentRow);
-
-    setItemsStatus("Selecione uma categoria à esquerda.");
     loadCategories();
-    updateClock();
-}
-
-void CatalogContentView::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
-                               brls::FrameContext* ctx) {
-    updateClock();
-    brls::Box::draw(vg, x, y, width, height, style, ctx);
-}
-
-void CatalogContentView::updateClock() {
-    auto timeNow = std::chrono::system_clock::now();
-    auto inTimeT = std::chrono::system_clock::to_time_t(timeNow);
-    std::tm* local = std::localtime(&inTimeT);
-    if (!local) return;
-    auto tm = *local;
-
-    std::stringstream ss;
-    ss << std::put_time(&tm, "%H:%M");
-    if (ss.str() != lastClockText) {
-        lastClockText = ss.str();
-        clockLabel->setText(lastClockText);
-    }
-}
-
-void CatalogContentView::setItemsStatus(const std::string& text, bool loading) {
-    itemsStatusLabel->setText(text);
-    itemsStatusLabel->setVisibility(text.empty() ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
-    itemsSpinner->setVisibility(loading ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
 }
 
 void CatalogContentView::loadCategories() {
-    categoriesStatusLabel->setText("Carregando...");
-    categoriesStatusLabel->setVisibility(brls::Visibility::VISIBLE);
-    categoriesSpinner->setVisibility(brls::Visibility::VISIBLE);
+    listPane->loading();
+    grid->showLoading();
 
-    // RecyclerFrame/TabFrame podem destruir esta view no meio de uma busca
-    // (troca rápida de aba) — usa o mesmo par retain/release que a própria
-    // borealis usa em `Image::setImageAsync` pra não tocar `this` depois de
-    // destruído.
+    // A view pode sair de cena no meio da busca.
     if (isM3u) {
         std::string m3uUrl = auth.m3uUrl;
         ASYNC_RETAIN
@@ -198,19 +162,16 @@ void CatalogContentView::loadCategories() {
             iptv::M3uCatalogResult result = iptv::fetchM3uCatalog(m3uUrl);
             brls::sync([ASYNC_TOKEN, result]() {
                 ASYNC_RELEASE
-                categoriesSpinner->setVisibility(brls::Visibility::GONE);
                 if (!result.ok) {
-                    categoriesStatusLabel->setText(result.error);
-                    setItemsStatus(result.error);
+                    listPane->hide();
+                    grid->showMessage(ui::icon::offline, "Não foi possível carregar", result.error, "Tentar de novo",
+                                      [this]() { loadCategories(); }, true);
                     return;
                 }
-                categoriesStatusLabel->setVisibility(brls::Visibility::GONE);
                 m3uCache = result.categories;
                 categories.clear();
-                for (const auto& cat : m3uCache) {
-                    categories.push_back(iptv::Category{cat.name, cat.name});
-                }
-                categoriesRecycler->reloadData();
+                for (const auto& category : m3uCache) categories.push_back({category.name, category.name});
+                showCategories();
             });
         });
         return;
@@ -223,156 +184,168 @@ void CatalogContentView::loadCategories() {
         iptv::CategoriesResult result = iptv::fetchCategories(creds, contentTab);
         brls::sync([ASYNC_TOKEN, result]() {
             ASYNC_RELEASE
-            categoriesSpinner->setVisibility(brls::Visibility::GONE);
             if (!result.ok) {
-                categoriesStatusLabel->setText("Falhou");
-                setItemsStatus(result.error + " (troque de aba para tentar de novo)");
+                listPane->hide();
+                grid->showMessage(ui::icon::offline, "Não foi possível carregar", result.error, "Tentar de novo",
+                                  [this]() { loadCategories(); }, true);
                 return;
             }
-            categoriesStatusLabel->setVisibility(brls::Visibility::GONE);
             categories = result.categories;
-            categoriesRecycler->reloadData();
+            showCategories();
         });
     });
 }
 
-void CatalogContentView::selectCategory(size_t index) {
-    if (index >= categories.size()) return;
+void CatalogContentView::showCategories() {
+    if (categories.empty()) {
+        listPane->hide();
+        grid->showMessage(ui::icon::folder, "Nada por aqui ainda", "Este provedor não enviou categorias.");
+        return;
+    }
+    listPending = true;
+    // A grade nunca nasce vazia.
+    selectCategory(0);
+}
+
+void CatalogContentView::selectCategory(int index) {
+    if (index < 0 || index >= static_cast<int>(categories.size())) return;
+    // A mesma categoria só recarrega se a última tentativa falhou.
+    if (index == selected && !failed) return;
+    failed = false;
+    selected = index;
     const std::string categoryId = categories[index].id;
+    header->setSubtitle(categories[index].name);
+    unsigned wanted = ++*request;
 
     if (isM3u) {
-        for (const auto& cat : m3uCache) {
-            if (cat.name == categoryId) {
-                items = cat.channels;
-                itemsRecycler->reloadData();
-                setItemsStatus(items.empty() ? "Nada por aqui ainda." : "");
+        for (const auto& category : m3uCache) {
+            if (category.name == categoryId) {
+                showItems(category.channels);
                 return;
             }
         }
-        items.clear();
-        itemsRecycler->reloadData();
-        setItemsStatus("Nada por aqui ainda.");
+        showItems({});
         return;
     }
 
-    // Esvazia a grade: itens da categoria anterior não ficam clicáveis
-    // enquanto a nova carrega.
-    items.clear();
-    itemsRecycler->reloadData();
-    setItemsStatus("Carregando...", true);
-    unsigned request = ++itemsRequest;
+    for (const auto& entry : recent) {
+        if (entry.first == categoryId) {
+            showItems(entry.second);
+            return;
+        }
+    }
+
+    grid->showLoading();
     iptv::Credentials creds = auth.credentials;
     iptv::ContentTab contentTab = tab;
     std::vector<iptv::Category> categoriesCopy = categories;
+    std::shared_ptr<std::atomic<unsigned>> current = request;
     ASYNC_RETAIN
-    iptv::runData([ASYNC_TOKEN, creds, contentTab, categoryId, categoriesCopy, request]() {
-        iptv::ItemsResult result = iptv::fetchItems(creds, contentTab, categoryId, categoriesCopy);
-        brls::sync([ASYNC_TOKEN, result, request]() {
+    iptv::runData([ASYNC_TOKEN, creds, contentTab, categoryId, categoriesCopy, current, wanted]() {
+        iptv::ItemsResult result;
+        if (*current == wanted) result = iptv::fetchItems(creds, contentTab, categoryId, categoriesCopy);
+        brls::sync([ASYNC_TOKEN, result, wanted, categoryId]() {
             ASYNC_RELEASE
-            if (request != itemsRequest) return;
+            if (wanted != *request) return;
             if (!result.ok) {
-                setItemsStatus(result.error + " (selecione a categoria para tentar de novo)");
+                failed = true;
+                int again = selected;
+                grid->showMessage(ui::icon::offline, "Não foi possível carregar", result.error, "Tentar de novo",
+                                  [this, again]() {
+                                      selectCategory(again);
+                                      grid->focusContent();
+                                  },
+                                  true);
                 return;
             }
-            items = result.items;
-            itemsRecycler->reloadData();
-            setItemsStatus(items.empty() ? "Nada por aqui ainda." : "");
+            recent.push_back({categoryId, result.items});
+            if (recent.size() > 3) recent.erase(recent.begin());
+            showItems(result.items);
         });
     });
 }
 
-void CatalogContentView::pickSurpriseVod() {
-    int vodIndex = static_cast<int>(iptv::ContentTab::Vod);
-    if (allByTabLoaded[vodIndex]) {
-        applySurprise();
+void CatalogContentView::showItems(const std::vector<iptv::CatalogItem>& items) {
+    header->setSubtitle(categories[selected].name + "  ·  " + std::to_string(items.size()) +
+                        (items.size() == 1 ? " título" : " títulos"));
+    if (items.empty()) {
+        grid->showMessage(ui::icon::folder, "Nada nesta categoria", "Escolha outra categoria à esquerda.");
+        return;
+    }
+    grid->setItems(items);
+}
+
+void CatalogContentView::stepCategory(int step) {
+    int count = static_cast<int>(categories.size());
+    if (count == 0) return;
+    bool inList = ui::focusInside(sidebar);
+    int next = (std::max(selected, 0) + step + count) % count;
+    ++focusToken;
+    selectCategory(next);
+    if (inList)
+        list->selectRowAt(brls::IndexPath(0, static_cast<size_t>(next)), false);
+    else
+        grid->focusContent();
+}
+
+bool CatalogContentView::back() {
+    if (!ui::focusInside(grid) || categories.empty()) return false;
+    brls::Application::giveFocus(list);
+    return true;
+}
+
+void CatalogContentView::refresh() {
+    if (!grid->getItems().empty()) grid->setItems(std::vector<iptv::CatalogItem>(grid->getItems()));
+}
+
+brls::View* CatalogContentView::getDefaultFocus() {
+    if (getLastFocusedView()) return Box::getDefaultFocus();
+    if (!categories.empty()) return list->getDefaultFocus();
+    return grid->getDefaultFocus();
+}
+
+void CatalogContentView::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+                              brls::FrameContext* ctx) {
+    if (listPending && width > 0) {
+        listPending = false;
+        list->setVisibility(brls::Visibility::VISIBLE);
+        list->reloadData();
+        listPane->hide();
+    }
+    Box::draw(vg, x, y, width, height, style, ctx);
+}
+
+void CatalogContentView::pickSurprise() {
+    auto pick = [this]() {
+        if (allMovies.empty()) {
+            ui::toast("Nenhum filme encontrado para sortear");
+            return;
+        }
+        static std::mt19937 random(std::random_device{}());
+        std::uniform_int_distribution<size_t> range(0, allMovies.size() - 1);
+        iptv::CatalogItem chosen = allMovies[range(random)];
+        if (onSelect) onSelect(chosen, allMovies);
+    };
+    if (!allMovies.empty()) {
+        pick();
         return;
     }
 
-    if (surpriseLoading) return;
-    surpriseLoading = true;
-    setItemsStatus("Sorteando...", true);
+    surprise->setBusy(true);
     iptv::Credentials creds = auth.credentials;
     ASYNC_RETAIN
-    iptv::runData([ASYNC_TOKEN, creds, vodIndex]() {
+    iptv::runData([ASYNC_TOKEN, creds, pick]() {
         iptv::ItemsResult result = iptv::fetchItems(creds, iptv::ContentTab::Vod, "", {});
-        brls::sync([ASYNC_TOKEN, result, vodIndex]() {
+        brls::sync([ASYNC_TOKEN, result, pick]() {
             ASYNC_RELEASE
-            surpriseLoading = false;
+            surprise->setBusy(false);
             if (!result.ok) {
-                setItemsStatus(result.error);
+                ui::toast(result.error);
                 return;
             }
-            allByTab[vodIndex] = result.items;
-            allByTabLoaded[vodIndex] = true;
-            // Se o usuário já saiu desta tela, não abre o filme por cima.
-            brls::View* focus = brls::Application::getCurrentFocus();
-            if (!focus || focus->getParentActivity() != this->getParentActivity()) {
-                setItemsStatus("");
-                return;
-            }
-            applySurprise();
+            allMovies = result.items;
+            // Se o usuário já saiu daqui, não abre o filme por cima.
+            if (ui::focusInside(this)) pick();
         });
     });
-}
-
-void CatalogContentView::applySurprise() {
-    std::vector<iptv::CatalogItem>& vodItems = allByTab[static_cast<int>(iptv::ContentTab::Vod)];
-    if (vodItems.empty()) {
-        setItemsStatus("Nenhum filme encontrado pra sortear.");
-        return;
-    }
-    setItemsStatus("");
-    static std::mt19937 rng(std::random_device{}());
-    std::uniform_int_distribution<size_t> dist(0, vodItems.size() - 1);
-    const iptv::CatalogItem& picked = vodItems[dist(rng)];
-    if (onSelect) onSelect(picked, vodItems);
-}
-
-// CategoriesDataSource
-
-int CatalogContentView::CategoriesDataSource::numberOfRows(brls::RecyclerFrame*, int) {
-    return static_cast<int>(owner->categories.size());
-}
-
-brls::RecyclerCell* CatalogContentView::CategoriesDataSource::cellForRow(brls::RecyclerFrame* recycler,
-                                                                          brls::IndexPath index) {
-    ListCell* cell = (ListCell*)recycler->dequeueReusableCell("Cell");
-    bool valid = index.row >= 0 && static_cast<size_t>(index.row) < owner->categories.size();
-    cell->title->setText(valid ? owner->categories[index.row].name : "");
-    cell->title->setFontSize(16);
-    return cell;
-}
-
-void CatalogContentView::CategoriesDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath index) {
-    owner->selectCategory(index.row);
-}
-
-// ItemsDataSource
-
-int CatalogContentView::ItemsDataSource::numberOfRows(brls::RecyclerFrame*, int) {
-    size_t count = owner->items.size();
-    return static_cast<int>((count + PosterRowCell::kColumns - 1) / PosterRowCell::kColumns);
-}
-
-brls::RecyclerCell* CatalogContentView::ItemsDataSource::cellForRow(brls::RecyclerFrame* recycler,
-                                                                     brls::IndexPath index) {
-    PosterRowCell* cell = (PosterRowCell*)recycler->dequeueReusableCell("PosterRow");
-
-    size_t rowStart = static_cast<size_t>(index.row) * PosterRowCell::kColumns;
-    size_t rowEnd = std::min(rowStart + PosterRowCell::kColumns, owner->items.size());
-    rowStart = std::min(rowStart, rowEnd);
-    std::vector<iptv::CatalogItem> itemsInRow(owner->items.begin() + rowStart, owner->items.begin() + rowEnd);
-
-    CatalogContentView* ownerPtr = owner;
-    cell->setItems(itemsInRow, [ownerPtr, rowStart](int slot) {
-        size_t globalIndex = rowStart + static_cast<size_t>(slot);
-        if (globalIndex >= ownerPtr->items.size()) return;
-        if (ownerPtr->onSelect) ownerPtr->onSelect(ownerPtr->items[globalIndex], ownerPtr->items);
-    });
-    return cell;
-}
-
-void CatalogContentView::ItemsDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath) {
-    // Seleção acontece por pôster (ver `setItems`/callback em cellForRow),
-    // não pela linha inteira.
 }

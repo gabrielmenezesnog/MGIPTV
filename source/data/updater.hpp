@@ -39,4 +39,9 @@ struct UpdateInstallResult {
 UpdateInstallResult downloadAndInstall(const std::string& downloadUrl,
                                         std::function<void(double downloadedBytes, double totalBytes)> onProgress = nullptr);
 
+// Só no Switch, quando o launcher permite abrir outro .nro ao sair.
+bool canRestart();
+// Ao fechar, o launcher abre o app de novo (já trocado).
+void restartOnExit();
+
 }  // namespace iptv

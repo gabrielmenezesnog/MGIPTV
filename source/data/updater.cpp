@@ -6,6 +6,10 @@
 #include <sstream>
 #include <vector>
 
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
 #include "data/http_client.hpp"
 #include "third_party/nlohmann/json.hpp"
 
@@ -57,6 +61,22 @@ int compareVersions(const std::vector<int>& a, const std::vector<int>& b) {
 
 void setExecutablePath(const std::string& path) {
     g_executablePath = path;
+}
+
+bool canRestart() {
+#ifdef __SWITCH__
+    return !g_executablePath.empty() && envHasNextLoad();
+#else
+    return false;
+#endif
+}
+
+void restartOnExit() {
+#ifdef __SWITCH__
+    if (!canRestart()) return;
+    std::string arguments = "\"" + g_executablePath + "\"";
+    envSetNextLoad(g_executablePath.c_str(), arguments.c_str());
+#endif
 }
 
 UpdateCheckResult checkForUpdate() {
@@ -145,17 +165,10 @@ UpdateInstallResult downloadAndInstall(const std::string& downloadUrl,
         return result;
     }
 
-    // NÃO dá pra substituir o binário em execução agora: este app usa RomFS
-    // embutido no próprio .nro (fontes/imagens da borealis), e o libnx
-    // mantém um handle de arquivo aberto nesse .nro pra ler esses recursos
-    // sob demanda durante toda a execução — o cartão SD (FAT) recusa
-    // apagar/renomear um arquivo com handle aberto (confirmado no
-    // aparelho: "Falha ao substituir o arquivo instalado"). Em vez disso,
-    // só grava um marcador com o caminho a trocar — a troca de verdade
-    // acontece em `userAppInit()` (patch em
-    // library/borealis/library/lib/platforms/switch/switch_wrapper.c), que
-    // roda ANTES do `romfsInit()` do próximo processo, quando o arquivo
-    // ainda está livre.
+    // O .nro em uso fica aberto enquanto o romfs está montado, e o cartão SD
+    // recusa renomear um arquivo aberto. Grava só um marcador: a troca é feita
+    // em `userAppExit()`, depois do `romfsExit()` (patch na borealis), com
+    // `userAppInit()` como reserva se o app não fechar normalmente.
     FILE* marker = fopen(kPendingUpdateMarkerPath, "wb");
     if (!marker) {
         remove(tempPath.c_str());
@@ -209,6 +222,7 @@ extern "C" void iptv_apply_pending_update() {
             if (renameResult != 0 && movedOld) rename(backup.c_str(), target.c_str());
             if (renameResult == 0) remove(backup.c_str());
             printf("[updater] rename=%d\n", renameResult);
+            if (renameResult != 0) return;  // tenta de novo na próxima oportunidade
         } else {
             printf("[updater] ERRO: arquivo baixado não encontrado em %s\n", updateFile.c_str());
         }

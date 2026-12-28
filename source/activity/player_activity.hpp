@@ -7,17 +7,17 @@
 #include "data/catalog_types.hpp"
 #include "data/storage.hpp"
 #include "data/xtream_client.hpp"
+#include "ui/kit.hpp"
 
 class MpvView;
 class PlayerControls;
 
-// Player — porte de `PlayerView.tsx`. Canal ao vivo abre pequeno com a
-// programação completa embaixo (Cima/Baixo trocam de canal, A alterna tela
-// cheia); filme/episódio vai direto pra tela cheia. Mesmo comportamento já
-// portado 3x (Android, web, Roku).
+// Player em tela cheia. Ao vivo: Cima/Baixo trocam de canal; filme/episódio:
+// volume. Retoma sozinho de onde parou.
 class PlayerActivity : public brls::Activity {
   public:
-    PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item, std::vector<iptv::CatalogItem> playlist);
+    PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item, std::vector<iptv::CatalogItem> playlist,
+                   bool fromStart = false);
     ~PlayerActivity() override;
 
     brls::View* createContentView() override;
@@ -29,55 +29,51 @@ class PlayerActivity : public brls::Activity {
     // Canais da categoria, ou episódios da série, para anterior/próximo.
     std::vector<iptv::CatalogItem> playlist;
     bool isLive;
-    bool fullscreen;
-    std::vector<iptv::EpgListing> epg;
+    bool fromStart;
 
-    // Ver `catalog_content_view.cpp` — mesmo motivo: Activity não tem o
-    // mecanismo de deletionToken de View, então usamos um flag manual pra
-    // não tocar `this` se o usuário sair da tela antes da EPG responder.
+    // Activity não tem deletionToken: flag manual para callbacks adiados.
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
     brls::Box* rootBox = nullptr;
-    brls::Box* headerBox = nullptr;
-    brls::Label* titleLabel = nullptr;
-    brls::Label* hintLabel = nullptr;
     PlayerControls* controls = nullptr;
-    int volume = 100;
-    double lastKnownDuration = 0;
-    brls::Box* videoBox = nullptr;
     MpvView* mpvView = nullptr;
-    brls::Label* loadingLabel = nullptr;
-    brls::ProgressSpinner* loadingSpinner = nullptr;
-    brls::Label* errorLabel = nullptr;
+    ui::Spinner* spinner = nullptr;
+    ui::StatusPane* errorPane = nullptr;
+
+    int volume = 100;
+    double lastPosition = 0;
+    double lastKnownDuration = 0;
+    double savedPosition = -1;
+    double pendingResumeSeconds = -1;
     bool playbackStarted = false;
-    // Invalidam respostas/temporizadores do canal anterior ao zapear.
+    // Invalidam respostas/temporizadores do item anterior.
     unsigned playbackGeneration = 0;
     unsigned epgRequest = 0;
-    std::string lastPlaybackUrl;
-    // >0 enquanto uma retomada está pendente — só aplicada (via seek, não
-    // via abrir o arquivo já numa posição) quando o vídeo realmente começa
-    // a tocar. Ver `playCurrentItem`/`setOnProgress` pro porquê.
-    double pendingResumeSeconds = -1;
-    brls::Box* epgBox = nullptr;
-    brls::Label* epgStatusLabel = nullptr;
-    brls::ProgressSpinner* epgSpinner = nullptr;
-    brls::Box* epgListBox = nullptr;
+    // Depois de trocar de item o provedor pode ainda contar a conexão antiga.
+    int retries = 0;
+    int desyncSeconds = 0;
+    bool nextDismissed = false;
+    int nextCountdown = -1;
 
-    void promptResumeIfNeeded();
+    int position() const;  // posição do item na lista, ou -1
     void playCurrentItem(double startSeconds);
+    void resumeAndPlay();
     void showPlaybackError(const std::string& message);
+    void onPlaybackError(const std::string& message);
+    void onTick(double position, double duration);
+    void updateNextCard();
+    void saveProgress();
     void loadEpg();
-    void populateEpgList();
+    void loadSeriesPlaylist();
+    void refreshChrome();
     void playNeighbor(int step);
     void changeVolume(int delta);
     void toggleMute();
+    void toggleFavorite();
     void seekTo(double fraction);
     void refreshState();
     void showOptions();
     void showTrackMenu(const std::string& type);
-    void toggleFullscreen();
     void togglePause();
     void seekBy(double deltaSeconds);
-    void applyLayout();
-    void handleBack();
 };

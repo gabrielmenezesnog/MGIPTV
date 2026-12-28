@@ -60,6 +60,8 @@ class MpvPlayer {
     // -1 quando ainda não disponível (arquivo não carregado o suficiente).
     double getPositionSeconds() const;
     double getDurationSeconds() const;
+    // Diferença entre áudio e vídeo; cresce quando o vídeo não acompanha.
+    double getAvSyncSeconds() const;
 
     // Deve ser chamado com um contexto OpenGL corrente (mesma thread da UI).
     void render(int fbo, int width, int height);

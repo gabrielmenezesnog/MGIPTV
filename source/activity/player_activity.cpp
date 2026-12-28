@@ -2,15 +2,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <ctime>
 
-#include "data/storage.hpp"
+#include "activity/series_episodes_activity.hpp"
 #include "data/stream_url.hpp"
 #include "data/task_queue.hpp"
 #include "ui/mpv_view.hpp"
 #include "ui/player_controls.hpp"
 
 namespace {
+
+constexpr int kNextCardSeconds = 10;
 
 std::string formatEpgTime(const std::string& datetime) {
     size_t spacePos = datetime.find(' ');
@@ -19,9 +22,9 @@ std::string formatEpgTime(const std::string& datetime) {
         if (timePart.size() == 5 && timePart[2] == ':') return timePart;
     }
 
-    // Alguns provedores mandam timestamp Unix cru (só dígitos) em vez de
-    // data formatada — mesmo bug corrigido no Android/web.
-    bool allDigits = !datetime.empty() && std::all_of(datetime.begin(), datetime.end(), [](unsigned char c) { return std::isdigit(c); });
+    // Alguns provedores mandam timestamp Unix cru (só dígitos).
+    bool allDigits = !datetime.empty() && std::all_of(datetime.begin(), datetime.end(),
+                                                      [](unsigned char c) { return std::isdigit(c); });
     if (allDigits) {
         if (datetime.size() > 12) return datetime;  // não é um timestamp
         time_t epochSeconds = static_cast<time_t>(std::stoll(datetime));
@@ -37,123 +40,36 @@ std::string formatEpgTime(const std::string& datetime) {
 }  // namespace
 
 PlayerActivity::PlayerActivity(iptv::StoredAuth auth, iptv::CatalogItem item,
-                                std::vector<iptv::CatalogItem> playlist)
+                               std::vector<iptv::CatalogItem> playlist, bool fromStart)
     : auth(std::move(auth)),
       item(std::move(item)),
       playlist(std::move(playlist)),
       isLive(this->item.kind == iptv::ContentKind::Live),
-      fullscreen(!isLive) {}
+      fromStart(fromStart) {}
 
 PlayerActivity::~PlayerActivity() {
     *alive = false;
+    saveProgress();
     brls::Application::getPlatform()->disableScreenDimming(false);
 }
 
 brls::View* PlayerActivity::createContentView() {
     rootBox = new brls::Box();
-    rootBox->setAxis(brls::Axis::COLUMN);
     rootBox->setFocusable(true);
+    rootBox->setHideHighlight(true);
+    rootBox->setBackgroundColor(nvgRGB(0, 0, 0));
 
-    headerBox = new brls::Box();
-    headerBox->setAxis(brls::Axis::ROW);
-    headerBox->setHeight(60);
-    headerBox->setPadding(12, 20, 12, 20);
-
-    titleLabel = new brls::Label();
-    titleLabel->setFontSize(22);
-    titleLabel->setGrow(1.0f);
-    titleLabel->setText(item.name);
-    headerBox->addView(titleLabel);
-
-    hintLabel = new brls::Label();
-    hintLabel->setFontSize(16);
-    hintLabel->setText("A: tela cheia   Cima/Baixo: trocar canal   X: opções   Y: favoritar   B: voltar");
-    headerBox->addView(hintLabel);
-
-    rootBox->addView(headerBox);
-
-    brls::Box* videoWrapperBox = new brls::Box();
-    videoWrapperBox->setAxis(brls::Axis::ROW);
-    videoWrapperBox->setJustifyContent(brls::JustifyContent::CENTER);
-    videoWrapperBox->setWidth(brls::Application::contentWidth);
-
-    videoBox = new brls::Box();
     mpvView = new MpvView();
-    // videoBox é ROW (padrão do Box) — grow preenche a largura (eixo
-    // principal); a altura (eixo cruzado) já estica sozinha por padrão. Sem
-    // isso, mpvView fica com largura zero e `draw()` nunca roda de verdade.
-    mpvView->setGrow(1.0f);
-    mpvView->setOnProgress([this](double position, double duration) {
-        if (!playbackStarted) {
-            playbackStarted = true;
-            loadingLabel->setVisibility(brls::Visibility::GONE);
-            loadingSpinner->setVisibility(brls::Visibility::GONE);
-            errorLabel->setVisibility(brls::Visibility::GONE);
-            // Retomada pendente: só agora, com o stream comprovadamente
-            // aberto e tocando, é que o seek pra posição salva é confiável
-            // (ver comentário em `playCurrentItem` pro porquê de não pedir
-            // pro mpv já abrir direto numa posição).
-            if (pendingResumeSeconds > 0) {
-                mpvView->player()->seekAbsolute(pendingResumeSeconds);
-                pendingResumeSeconds = -1;
-            }
-            controls->show();
-        }
-        lastKnownDuration = duration;
-        controls->setTime(position, duration);
-        refreshState();
-        // Ao vivo não tem "posição" que faça sentido retomar depois.
-        if (item.kind == iptv::ContentKind::Live || duration <= 0) return;
-        iptv::updateProgress(item.id, position, duration);
-    });
+    mpvView->setWidth(1280);
+    mpvView->setHeight(720);
+    mpvView->setOnProgress([this](double position, double duration) { onTick(position, duration); });
     mpvView->setOnBuffering([this](bool buffering) {
-        // Antes do primeiro quadro o "Carregando..." já está na tela.
-        if (!playbackStarted || errorLabel->getVisibility() == brls::Visibility::VISIBLE) return;
-        auto visibility = buffering ? brls::Visibility::VISIBLE : brls::Visibility::GONE;
-        loadingLabel->setVisibility(visibility);
-        loadingSpinner->setVisibility(visibility);
+        // Antes do primeiro quadro o spinner já está na tela.
+        if (!playbackStarted || errorPane->isShown()) return;
+        spinner->setVisibility(buffering ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
     });
-    mpvView->setOnError([this](const std::string& message) {
-        showPlaybackError("Erro na reprodução: " + message);
-    });
-    videoBox->addView(mpvView);
-
-    // Coluna sobreposta (cobre o vídeo inteiro) com o spinner acima do
-    // texto, centralizada nos dois eixos — mais fácil/seguro que centralizar
-    // o spinner sozinho com posicionamento absoluto fixo, já que o tamanho
-    // do videoBox muda (ao vivo janela pequena vs. filme/episódio tela cheia).
-    brls::Box* loadingBox = new brls::Box();
-    loadingBox->setAxis(brls::Axis::COLUMN);
-    loadingBox->setPositionType(brls::PositionType::ABSOLUTE);
-    loadingBox->setPositionTop(0);
-    loadingBox->setPositionLeft(0);
-    loadingBox->setPositionRight(0);
-    loadingBox->setPositionBottom(0);
-    loadingBox->setAlignItems(brls::AlignItems::CENTER);
-    loadingBox->setJustifyContent(brls::JustifyContent::CENTER);
-
-    loadingSpinner = new brls::ProgressSpinner(brls::ProgressSpinnerSize::LARGE);
-    loadingSpinner->setMarginBottom(12);
-    loadingBox->addView(loadingSpinner);
-
-    loadingLabel = new brls::Label();
-    loadingLabel->setFontSize(20);
-    loadingLabel->setText("Carregando...");
-    loadingLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    loadingBox->addView(loadingLabel);
-
-    videoBox->addView(loadingBox);
-
-    errorLabel = new brls::Label();
-    errorLabel->setFontSize(18);
-    errorLabel->setPositionType(brls::PositionType::ABSOLUTE);
-    errorLabel->setPositionTop(0);
-    errorLabel->setPositionLeft(20);
-    errorLabel->setPositionRight(20);
-    errorLabel->setPositionBottom(0);
-    errorLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    errorLabel->setVisibility(brls::Visibility::GONE);
-    videoBox->addView(errorLabel);
+    mpvView->setOnError([this](const std::string& message) { onPlaybackError(message); });
+    rootBox->addView(mpvView);
 
     PlayerControls::Actions actions;
     actions.playPause = [this]() { togglePause(); };
@@ -161,54 +77,35 @@ brls::View* PlayerActivity::createContentView() {
     actions.forward = [this]() { seekBy(30); };
     actions.previous = [this]() { playNeighbor(-1); };
     actions.next = [this]() { playNeighbor(1); };
-    actions.volumeDown = [this]() { changeVolume(-10); };
-    actions.volumeUp = [this]() { changeVolume(10); };
     actions.mute = [this]() { toggleMute(); };
     actions.options = [this]() { showOptions(); };
+    actions.favorite = [this]() { toggleFavorite(); };
+    actions.cancelNext = [this]() {
+        nextDismissed = true;
+        controls->hideNextCard();
+    };
     actions.seekTo = [this](double fraction) { seekTo(fraction); };
     actions.barVisible = [this](bool visible) { mpvView->player()->setSubtitlesRaised(visible); };
-    controls = new PlayerControls(!isLive, playlist.size() > 1, actions);
-    videoBox->addView(controls);
+    controls = new PlayerControls(isLive, actions);
+    rootBox->addView(controls);
+
+    spinner = new ui::Spinner(56);
+    spinner->setPositionType(brls::PositionType::ABSOLUTE);
+    spinner->setPositionTop(332);
+    spinner->setPositionLeft(612);
+    rootBox->addView(spinner);
+
+    errorPane = new ui::StatusPane();
+    errorPane->setPositionTop(0);
+    errorPane->setBackgroundColor(ui::glass());
+    rootBox->addView(errorPane);
+
     volume = iptv::loadVolume();
-
-    videoWrapperBox->addView(videoBox);
-
-    rootBox->addView(videoWrapperBox);
-
-    epgBox = new brls::Box();
-    epgBox->setAxis(brls::Axis::COLUMN);
-    epgBox->setPadding(8, 20, 4, 20);
-
-    brls::Box* epgStatusRow = new brls::Box();
-    epgStatusRow->setAxis(brls::Axis::ROW);
-    epgStatusRow->setAlignItems(brls::AlignItems::CENTER);
-
-    epgSpinner = new brls::ProgressSpinner();
-    epgSpinner->setWidth(18);
-    epgSpinner->setHeight(18);
-    epgSpinner->setMarginRight(10);
-    epgStatusRow->addView(epgSpinner);
-
-    epgStatusLabel = new brls::Label();
-    epgStatusLabel->setFontSize(18);
-    epgStatusLabel->setText("Carregando programação...");
-    epgStatusRow->addView(epgStatusLabel);
-    epgBox->addView(epgStatusRow);
-
-    epgListBox = new brls::Box();
-    epgListBox->setAxis(brls::Axis::COLUMN);
-    epgBox->addView(epgListBox);
-
-    rootBox->addView(epgBox);
-
     return rootBox;
 }
 
 void PlayerActivity::onContentAvailable() {
-    applyLayout();
-
-    // Sem isso o console escurece e entra em repouso no meio da reprodução
-    // (issue #2 do projeto original).
+    // Sem isso o console entra em repouso no meio da reprodução.
     brls::Application::getPlatform()->disableScreenDimming(true, "Reproduzindo vídeo", "MGIPTV");
 
     auto action = [this](const std::string& name, brls::ControllerButton button, std::function<void()> run,
@@ -218,13 +115,13 @@ void PlayerActivity::onContentAvailable() {
             return true;
         }, false, repeat);
     };
-    // Cima/baixo: canal ao vivo, volume em filme/episódio.
     action("Acima", brls::BUTTON_UP, [this]() { isLive ? playNeighbor(-1) : changeVolume(10); }, !isLive);
     action("Abaixo", brls::BUTTON_DOWN, [this]() { isLive ? playNeighbor(1) : changeVolume(-10); }, !isLive);
-    // Ao vivo, A primeiro abre em tela cheia; depois pausa.
     action("Pausar/Continuar", brls::BUTTON_A, [this]() {
-        if (isLive && !fullscreen) toggleFullscreen();
-        else togglePause();
+        if (controls->isNextCardShown())
+            playNeighbor(1);
+        else
+            togglePause();
     });
     action("Voltar 30 s", brls::BUTTON_LEFT, [this]() { seekBy(-30); }, true);
     action("Avançar 30 s", brls::BUTTON_RIGHT, [this]() { seekBy(30); }, true);
@@ -233,74 +130,79 @@ void PlayerActivity::onContentAvailable() {
     action("Diminuir volume", brls::BUTTON_LT, [this]() { changeVolume(-10); }, true);
     action("Aumentar volume", brls::BUTTON_RT, [this]() { changeVolume(10); }, true);
     action("Mudo", brls::BUTTON_BACK, [this]() { toggleMute(); });
-    action("Opções", brls::BUTTON_X, [this]() { showOptions(); });
-    rootBox->registerAction("Voltar", brls::BUTTON_B, [this](brls::View*) {
-        handleBack();
-        return true;
-    });
-    rootBox->registerAction("Favoritar", brls::BUTTON_Y, [this](brls::View*) {
-        iptv::toggleFavorite(iptv::toFavoriteItem(item));
-        controls->toast(iptv::isFavorite(item.id) ? "Adicionado aos favoritos" : "Removido dos favoritos");
-        return true;
+    action("Áudio e legendas", brls::BUTTON_Y, [this]() { showOptions(); });
+    action("Favoritar", brls::BUTTON_X, [this]() { toggleFavorite(); });
+    action("Controles", brls::BUTTON_START, [this]() { controls->toggle(); });
+    action("Voltar", brls::BUTTON_B, [this]() {
+        if (controls->isNextCardShown()) {
+            nextDismissed = true;
+            controls->hideNextCard();
+        } else if (controls->isBarShown() && playbackStarted && !mpvView->player()->isPaused() &&
+                   !mpvView->player()->isEnded()) {
+            controls->hide();
+        } else {
+            brls::Application::popActivity();
+        }
     });
 
-    promptResumeIfNeeded();
-    if (isLive) loadEpg();
+    refreshChrome();
+    resumeAndPlay();
+    if (isLive)
+        loadEpg();
+    else if (playlist.empty() && item.kind == iptv::ContentKind::Episode)
+        loadSeriesPlaylist();
 }
 
-void PlayerActivity::promptResumeIfNeeded() {
-    // Ao vivo não tem "posição" que faça sentido retomar depois.
-    if (isLive) {
-        playCurrentItem(0);
-        return;
+int PlayerActivity::position() const {
+    for (size_t i = 0; i < playlist.size(); i++) {
+        if (playlist[i].id == item.id) return static_cast<int>(i);
     }
+    return -1;
+}
 
-    auto progress = iptv::getProgress(item.id);
-    // Só oferece continuar se não estiver "quase no fim" (95%) — igual
-    // `PlayerView.tsx`, pra não perguntar bobagem bem no final por engano.
-    if (!progress || progress->positionSeconds >= progress->durationSeconds * 0.95) {
-        playCurrentItem(0);
-        return;
+void PlayerActivity::refreshChrome() {
+    int index = position();
+    int count = static_cast<int>(playlist.size());
+    bool any = index >= 0 && count > 1;
+    controls->setNeighbors(any, isLive || index > 0, isLive || index < count - 1);
+    controls->setFavorite(iptv::isFavorite(item.id));
+
+    // "Série - Episódio" vira duas linhas.
+    size_t dash = item.name.find(" - ");
+    if (item.kind == iptv::ContentKind::Episode && dash != std::string::npos)
+        controls->setTitle(item.name.substr(0, dash), item.name.substr(dash + 3));
+    else
+        controls->setTitle(isLive ? item.categoryName : "", item.name);
+}
+
+void PlayerActivity::resumeAndPlay() {
+    double resume = 0;
+    if (!isLive && !fromStart) {
+        auto progress = iptv::getProgress(item.id);
+        if (progress && progress->positionSeconds > 5 &&
+            progress->positionSeconds < progress->durationSeconds * 0.9)
+            resume = progress->positionSeconds;
     }
-
-    double resumeSeconds = progress->positionSeconds;
-    // O dialog não é filho da view da Activity (é um overlay à parte), então
-    // sobrevive se o usuário sair da tela (B) antes de escolher um botão —
-    // sem o `alive`, o clique chamaria `playCurrentItem` numa Activity já
-    // destruída (mesmo motivo de todo outro callback adiado neste arquivo).
-    auto aliveFlag = alive;
-    // `dialog->open()` chama `Application::pushActivity` — se feito direto
-    // daqui, ainda estamos dentro do `onContentAvailable()` desta própria
-    // Activity, chamado ANTES dela mesma ser empilhada (ver
-    // `Application::pushActivity`: só dá `push_back` na pilha depois de
-    // rodar `onContentAvailable()`). Isso fazia o diálogo entrar na pilha
-    // primeiro e o player ser empilhado por cima logo em seguida — abrindo
-    // "atrás". Adiar um tick garante que o player já esteja na pilha antes.
-    brls::delay(1, [this, aliveFlag, resumeSeconds]() {
-        if (!*aliveFlag) return;
-        brls::Dialog* dialog = new brls::Dialog("Você já assistiu parte disso. Deseja continuar de onde parou?");
-        dialog->addButton("Continuar de onde parou", [this, aliveFlag, resumeSeconds]() {
-            if (!*aliveFlag) return;
-            playCurrentItem(resumeSeconds);
-        });
-        dialog->addButton("Do início", [this, aliveFlag]() {
-            if (!*aliveFlag) return;
-            playCurrentItem(0);
-        });
-        dialog->setCancelable(false);
-        dialog->open();
-    });
+    fromStart = false;
+    playCurrentItem(resume);
+    if (resume > 0) controls->toast("Continuando de " + ui::clockTime(resume));
 }
 
 void PlayerActivity::playCurrentItem(double startSeconds) {
     playbackStarted = false;
-    loadingLabel->setVisibility(brls::Visibility::VISIBLE);
-    loadingSpinner->setVisibility(brls::Visibility::VISIBLE);
-    errorLabel->setVisibility(brls::Visibility::GONE);
+    lastPosition = 0;
+    lastKnownDuration = 0;
+    savedPosition = -1;
+    desyncSeconds = 0;
+    spinner->setVisibility(brls::Visibility::VISIBLE);
+    if (errorPane->isShown()) {
+        brls::Application::giveFocus(rootBox);
+        errorPane->hide();
+    }
+    controls->hideNextCard();
 
     std::string url = iptv::resolveStreamUrl(auth, item);
     unsigned generation = ++playbackGeneration;
-    titleLabel->setText(item.name);
 
     if (!mpvView->player()->isReady()) {
         showPlaybackError("Não foi possível iniciar o player de vídeo.");
@@ -311,123 +213,185 @@ void PlayerActivity::playCurrentItem(double startSeconds) {
         return;
     }
 
-    lastPlaybackUrl = url;
-    // Carrega SEMPRE do início: pedir pro mpv já abrir o arquivo direto numa
-    // posição (opção `start=` do `loadUrl`) falha silenciosamente com
-    // alguns provedores — o stream nunca chega a tocar, sem erro nenhum
-    // (confirmado com usuário real: a retomada nunca funcionava, sempre
-    // caía pro início). Guarda a posição desejada e só faz o seek de
-    // verdade quando o vídeo já está tocando (ver `setOnProgress` acima) —
-    // mesmo mecanismo, comprovado, do arrastar a barra de progresso.
+    // Abre sempre do início e só busca a posição salva quando já está tocando:
+    // a opção `start=` falha em silêncio com alguns provedores.
     pendingResumeSeconds = startSeconds > 0 ? startSeconds : -1;
-    lastKnownDuration = 0;
     controls->setTime(0, 0);
     mpvView->player()->loadUrl(url, 0);
     mpvView->player()->setVolume(volume);
     controls->setState(false, false, mpvView->player()->isMuted());
     mpvView->setReadyToRender(true);
+    controls->show();
 
     auto aliveFlag = alive;
     brls::delay(35000, [this, aliveFlag, generation]() {
         if (!*aliveFlag || generation != playbackGeneration || playbackStarted) return;
-        if (errorLabel->getVisibility() == brls::Visibility::VISIBLE) return;  // já há um erro específico
-        showPlaybackError("Sem resposta do servidor. Pressione B e tente novamente.");
+        if (!errorPane->isShown()) showPlaybackError("Sem resposta do servidor.");
     });
     iptv::recordHistory(iptv::toFavoriteItem(item));
 }
 
+void PlayerActivity::onPlaybackError(const std::string& message) {
+    if (!playbackStarted && retries > 0) {
+        retries--;
+        unsigned generation = playbackGeneration;
+        double resume = pendingResumeSeconds;
+        auto aliveFlag = alive;
+        brls::delay(2000, [this, aliveFlag, generation, resume]() {
+            if (*aliveFlag && generation == playbackGeneration) playCurrentItem(resume);
+        });
+        return;
+    }
+    showPlaybackError(message);
+}
+
 void PlayerActivity::showPlaybackError(const std::string& message) {
-    loadingLabel->setVisibility(brls::Visibility::GONE);
-    loadingSpinner->setVisibility(brls::Visibility::GONE);
-    errorLabel->setText(message);
-    errorLabel->setVisibility(brls::Visibility::VISIBLE);
+    spinner->setVisibility(brls::Visibility::GONE);
+    controls->hideNextCard();
+    double resume = playbackStarted && !isLive ? lastPosition : pendingResumeSeconds;
+    errorPane->message(ui::icon::error, "Não foi possível reproduzir", message, "Tentar de novo",
+                       [this, resume]() { playCurrentItem(resume); }, true);
+    brls::Application::giveFocus(errorPane->focusTarget());
+}
+
+void PlayerActivity::onTick(double current, double duration) {
+    iptv::MpvPlayer* player = mpvView->player();
+    if (!playbackStarted) {
+        playbackStarted = true;
+        retries = 0;
+        spinner->setVisibility(brls::Visibility::GONE);
+        if (errorPane->isShown()) {
+            brls::Application::giveFocus(rootBox);
+            errorPane->hide();
+        }
+        // Só com o stream tocando a busca da posição salva é confiável.
+        if (pendingResumeSeconds > 0) {
+            player->seekAbsolute(pendingResumeSeconds);
+            current = pendingResumeSeconds;
+            pendingResumeSeconds = -1;
+        }
+        controls->show();
+    }
+    lastPosition = current;
+    lastKnownDuration = duration;
+    controls->setTime(current, duration);
+    refreshState();
+
+    if (isLive || duration <= 0) return;
+    if (savedPosition < 0 || std::fabs(current - savedPosition) >= 10) saveProgress();
+
+    // Rede de segurança: se o vídeo ficar muito atrás do áudio, realinha.
+    desyncSeconds = std::fabs(player->getAvSyncSeconds()) > 3 && !player->isPaused() ? desyncSeconds + 1 : 0;
+    if (desyncSeconds >= 5) {
+        desyncSeconds = 0;
+        player->seekAbsolute(current);
+    }
+    updateNextCard();
+}
+
+void PlayerActivity::updateNextCard() {
+    if (item.kind != iptv::ContentKind::Episode || nextDismissed) return;
+    int index = position();
+    if (index < 0 || index + 1 >= static_cast<int>(playlist.size())) return;
+    bool ended = mpvView->player()->isEnded();
+    if (!ended && (lastKnownDuration < 60 || lastKnownDuration - lastPosition > 20)) {
+        nextCountdown = -1;
+        controls->hideNextCard();
+        return;
+    }
+    if (nextCountdown < 0) nextCountdown = kNextCardSeconds;
+    if (nextCountdown == 0) {
+        playNeighbor(1);
+        return;
+    }
+    const std::string& name = playlist[index + 1].name;
+    size_t dash = name.find(" - ");
+    controls->showNextCard(dash == std::string::npos ? name : name.substr(dash + 3), nextCountdown);
+    // No último quadro o progresso não avança, mas o relógio do aviso sim.
+    if (ended || !mpvView->player()->isPaused()) nextCountdown--;
+}
+
+void PlayerActivity::saveProgress() {
+    if (isLive || !playbackStarted || lastKnownDuration <= 0) return;
+    savedPosition = lastPosition;
+    iptv::updateProgress(item.id, lastPosition, lastKnownDuration);
 }
 
 void PlayerActivity::loadEpg() {
     unsigned request = ++epgRequest;
-    if (item.streamId == 0 || auth.mode != iptv::AuthMode::Xtream) {
-        epgStatusLabel->setText("Sem informações de programação disponíveis.");
-        epgSpinner->setVisibility(brls::Visibility::GONE);
-        return;
-    }
-
-    epgStatusLabel->setText("Carregando programação...");
-    epgSpinner->setVisibility(brls::Visibility::VISIBLE);
-    epgListBox->clearViews();
+    controls->setProgramme(item.name, "");
+    if (item.streamId == 0 || auth.mode != iptv::AuthMode::Xtream) return;
 
     auto aliveFlag = alive;
     iptv::Credentials creds = auth.credentials;
     long streamId = item.streamId;
     iptv::runData([this, aliveFlag, creds, streamId, request]() {
-        iptv::EpgResult result = iptv::getShortEpg(creds, streamId, 10);
+        iptv::EpgResult result = iptv::getShortEpg(creds, streamId, 4);
         brls::sync([this, aliveFlag, result, request]() {
-            if (!*aliveFlag || request != epgRequest) return;
-            if (!result.ok) {
-                epgStatusLabel->setText("Sem informações de programação disponíveis.");
-                epgSpinner->setVisibility(brls::Visibility::GONE);
-                return;
+            if (!*aliveFlag || request != epgRequest || !result.ok || result.listings.empty()) return;
+            size_t current = 0;
+            for (size_t i = 0; i < result.listings.size(); i++) {
+                if (result.listings[i].nowPlaying) current = i;
             }
-            epg = result.listings;
-            populateEpgList();
+            const auto& now = result.listings[current];
+            std::string next;
+            if (current + 1 < result.listings.size()) {
+                const auto& following = result.listings[current + 1];
+                next = "A seguir, " + formatEpgTime(following.start) + ": " + following.title;
+            }
+            controls->setProgramme("Agora: " + now.title, next);
         });
     });
 }
 
-void PlayerActivity::populateEpgList() {
-    epgSpinner->setVisibility(brls::Visibility::GONE);
-    epgListBox->clearViews();
-
-    if (epg.empty()) {
-        epgStatusLabel->setText("Sem informações de programação disponíveis.");
-        return;
-    }
-    epgStatusLabel->setText("Programação");
-
-    // Só o que cabe abaixo do vídeo; mais que isso passava por cima dele.
-    constexpr size_t kVisibleListings = 4;
-    size_t shown = 0;
-    for (const auto& listing : epg) {
-        if (shown++ >= kVisibleListings) break;
-        brls::Box* row = new brls::Box();
-        row->setAxis(brls::Axis::ROW);
-        row->setPaddingTop(4);
-        row->setPaddingBottom(4);
-
-        brls::Label* timeLabel = new brls::Label();
-        timeLabel->setFontSize(16);
-        timeLabel->setWidth(120);
-        timeLabel->setText(formatEpgTime(listing.start) + "-" + formatEpgTime(listing.end));
-        row->addView(timeLabel);
-
-        brls::Label* titleRowLabel = new brls::Label();
-        titleRowLabel->setFontSize(16);
-        titleRowLabel->setGrow(1.0f);
-        titleRowLabel->setText(listing.title);
-        row->addView(titleRowLabel);
-
-        epgListBox->addView(row);
-    }
+// Episódio aberto pelo Histórico ou Favoritos chega sem lista.
+void PlayerActivity::loadSeriesPlaylist() {
+    if (item.seriesId == 0 || auth.mode != iptv::AuthMode::Xtream) return;
+    auto aliveFlag = alive;
+    iptv::Credentials creds = auth.credentials;
+    iptv::CatalogItem series;
+    series.streamId = item.seriesId;
+    series.name = item.name.substr(0, item.name.find(" - "));
+    series.logo = item.logo;
+    series.categoryName = item.categoryName;
+    iptv::runData([this, aliveFlag, creds, series]() {
+        iptv::SeriesInfoResult result = iptv::getSeriesInfo(creds, series.streamId);
+        if (!result.ok) return;
+        std::vector<iptv::CatalogItem> episodes = episodePlaylist(series, result.info);
+        brls::sync([this, aliveFlag, episodes]() {
+            if (!*aliveFlag) return;
+            playlist = episodes;
+            refreshChrome();
+        });
+    });
 }
 
 void PlayerActivity::playNeighbor(int step) {
-    if (playlist.size() < 2) return;
-    auto it = std::find_if(playlist.begin(), playlist.end(),
-                           [this](const iptv::CatalogItem& c) { return c.id == item.id; });
-    if (it == playlist.end()) return;
-
+    int index = position();
     int count = static_cast<int>(playlist.size());
-    int next = static_cast<int>(it - playlist.begin()) + step;
+    if (index < 0 || count < 2) {
+        controls->toast(isLive ? "Sem outros canais nesta lista" : "Não há outro episódio nesta lista");
+        return;
+    }
+    int next = index + step;
     // Canais dão a volta; episódios param no primeiro e no último.
     if (!isLive && (next < 0 || next >= count)) {
         controls->toast(next < 0 ? "Este é o primeiro episódio" : "Este é o último episódio");
         return;
     }
+    // Aceitar o "A seguir" conta o atual como assistido.
+    if (step > 0 && controls->isNextCardShown()) lastPosition = lastKnownDuration;
+    saveProgress();
     item = playlist[static_cast<size_t>((next + count) % count)];
+    nextDismissed = false;
+    nextCountdown = -1;
+    retries = 2;
     mpvView->player()->stop();
-    titleLabel->setText(item.name);
-    controls->toast(item.name);
+    refreshChrome();
+    size_t dash = item.kind == iptv::ContentKind::Episode ? item.name.find(" - ") : std::string::npos;
+    controls->toast(dash == std::string::npos ? item.name : item.name.substr(dash + 3));
     if (isLive) loadEpg();
-    promptResumeIfNeeded();
+    resumeAndPlay();
 }
 
 void PlayerActivity::changeVolume(int delta) {
@@ -437,7 +401,6 @@ void PlayerActivity::changeVolume(int delta) {
     iptv::saveVolume(volume);
     controls->toast("Volume " + std::to_string(volume) + "%");
     refreshState();
-    controls->show();
 }
 
 void PlayerActivity::toggleMute() {
@@ -445,13 +408,20 @@ void PlayerActivity::toggleMute() {
     mpvView->player()->setMuted(muted);
     controls->toast(muted ? "Mudo" : "Volume " + std::to_string(volume) + "%");
     refreshState();
+}
+
+void PlayerActivity::toggleFavorite() {
+    iptv::toggleFavorite(iptv::toFavoriteItem(item));
+    bool favorite = iptv::isFavorite(item.id);
+    controls->setFavorite(favorite);
+    controls->toast(favorite ? "Adicionado aos favoritos" : "Removido dos favoritos");
     controls->show();
 }
 
 void PlayerActivity::refreshState() {
     iptv::MpvPlayer* player = mpvView->player();
     bool ended = !isLive && player->isEnded();
-    controls->setState(playbackStarted && player->isPaused(), playbackStarted && ended, player->isMuted());
+    controls->setState(playbackStarted && player->isPaused() && !ended, playbackStarted && ended, player->isMuted());
 }
 
 void PlayerActivity::showOptions() {
@@ -500,25 +470,6 @@ void PlayerActivity::showTrackMenu(const std::string& type) {
     brls::Application::pushActivity(new brls::Activity(dropdown));
 }
 
-void PlayerActivity::toggleFullscreen() {
-    fullscreen = !fullscreen;
-    applyLayout();
-}
-
-void PlayerActivity::applyLayout() {
-    if (fullscreen) {
-        headerBox->setVisibility(brls::Visibility::GONE);
-        epgBox->setVisibility(brls::Visibility::GONE);
-        videoBox->setWidth(brls::Application::contentWidth);
-        videoBox->setHeight(brls::Application::contentHeight);
-    } else {
-        headerBox->setVisibility(brls::Visibility::VISIBLE);
-        epgBox->setVisibility(isLive ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
-        videoBox->setWidth(960);
-        videoBox->setHeight(540);
-    }
-}
-
 void PlayerActivity::togglePause() {
     if (!playbackStarted) return;
     iptv::MpvPlayer* player = mpvView->player();
@@ -527,6 +478,7 @@ void PlayerActivity::togglePause() {
         player->setPaused(false);
     } else {
         player->setPaused(!player->isPaused());
+        if (player->isPaused()) saveProgress();
     }
     refreshState();
     controls->show();
@@ -546,13 +498,4 @@ void PlayerActivity::seekTo(double fraction) {
     mpvView->player()->seekAbsolute(fraction * lastKnownDuration);
     if (ended) mpvView->player()->setPaused(false);
     controls->show();
-}
-
-void PlayerActivity::handleBack() {
-    if (isLive && fullscreen) {
-        fullscreen = false;
-        applyLayout();
-        return;
-    }
-    brls::Application::popActivity();
 }

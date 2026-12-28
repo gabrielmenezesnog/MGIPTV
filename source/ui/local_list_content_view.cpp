@@ -1,269 +1,154 @@
 #include "ui/local_list_content_view.hpp"
 
 #include <algorithm>
-#include <chrono>
-#include <ctime>
-#include <iomanip>
-#include <sstream>
 
-#include "data/text_utils.hpp"
-#include "ui/list_cell.hpp"
+LocalListContentView::LocalListContentView(bool history, OnSelect onSelect)
+    : history(history), onSelect(std::move(onSelect)) {
+    setAxis(brls::Axis::COLUMN);
 
-LocalListContentView::LocalListContentView(std::vector<iptv::FavoriteItem> items,
-                                            std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> onSelect,
-                                            std::string emptyMessage,
-                                            std::function<void(const iptv::FavoriteItem&)> onRemove,
-                                            std::string removeHint,
-                                            std::string listTitle,
-                                            std::function<void()> onClearAll)
-    : allItems(std::move(items)), displayedItems(allItems), onSelect(std::move(onSelect)),
-      emptyMessage(std::move(emptyMessage)), onRemove(std::move(onRemove)), removeHint(std::move(removeHint)),
-      listTitle(std::move(listTitle)), onClearAll(std::move(onClearAll)) {
-    this->setAxis(brls::Axis::COLUMN);
-    this->setPadding(10, 10, 10, 10);
-
-    // Header: busca à esquerda, bateria/wifi/relógio à direita — mesmo
-    // padrão do header de `CatalogContentView`.
-    brls::Box* headerBox = new brls::Box();
-    headerBox->setAxis(brls::Axis::ROW);
-    headerBox->setHeight(70);
-    headerBox->setAlignItems(brls::AlignItems::CENTER);
-    headerBox->setPadding(0, 20, 0, 20);
-
-    searchCell = new brls::InputCell();
-    searchCell->init("Buscar", "", [this](std::string text) { onSearchChanged(text); }, "Nome do item salvo");
-    searchCell->setGrow(1.0f);
-    headerBox->addView(searchCell);
-
-    if (this->onClearAll) {
-        clearButton = new brls::Button();
-        clearButton->setText("Limpar histórico");
-        clearButton->setMarginLeft(20);
-        clearButton->registerClickAction([this](brls::View*) {
-            confirmClearAll();
-            return true;
-        });
-        headerBox->addView(clearButton);
+    auto* header = new ui::Header(history ? "Histórico" : "Favoritos");
+    if (history) {
+        clearButton = new ui::Button(ui::icon::trash, "Limpar", ui::ButtonKind::Chip, [this]() { confirmClear(); });
+        header->addAction(clearButton);
     }
+    addView(header);
 
-    brls::Box* statusBox = new brls::Box();
-    statusBox->setAxis(brls::Axis::ROW);
-    statusBox->setAlignItems(brls::AlignItems::CENTER);
-    statusBox->setMarginLeft(20);
-
-    brls::Platform* platform = brls::Application::getPlatform();
-
-    brls::View* battery = brls::BatteryWidget::create();
-    battery->setMarginRight(21);
-    battery->setVisibility(platform->canShowBatteryLevel() ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
-    statusBox->addView(battery);
-
-    brls::View* wireless = brls::WirelessWidget::create();
-    wireless->setMarginRight(21);
-    wireless->setVisibility(platform->canShowWirelessLevel() ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
-    statusBox->addView(wireless);
-
-    clockLabel = new brls::Label();
-    clockLabel->setFontSize(21.5f);
-    clockLabel->setVerticalAlign(brls::VerticalAlign::CENTER);
-    statusBox->addView(clockLabel);
-
-    headerBox->addView(statusBox);
-    this->addView(headerBox);
-
-    // Conteúdo: status (mensagem vazia/nada encontrado) + lista.
-    statusLabel = new brls::Label();
-    statusLabel->setFontSize(18);
-    statusLabel->setMargins(20, 20, 0, 20);
-    this->addView(statusLabel);
-
-    recycler = new brls::RecyclerFrame();
-    recycler->setGrow(1.0f);
-    // Respiro pra barra de rolagem da borealis não ficar sob o destaque de
-    // foco (ver mesmo ajuste/comentário em catalog_content_view.cpp).
-    recycler->setPaddingRight(20);
-    recycler->estimatedRowHeight = 50;
-    recycler->registerCell("Cell", []() { return ListCell::create(); });
-    recycler->setDataSource(new ItemsDataSource(this));
-
-    // Ação de remover registrada UMA vez no recycler (não por célula): o
-    // registro por célula em cellForRow forçava atualização da barra de
-    // hints + relayout a cada troca de foco. O item alvo é resolvido na
-    // hora pelo IndexPath da célula focada.
-    if (this->onRemove) {
-        recycler->registerAction(this->removeHint, brls::BUTTON_X, [this](brls::View*) {
-            auto* cell = dynamic_cast<brls::RecyclerCell*>(brls::Application::getCurrentFocus());
-            if (!cell) return false;
-            int row = cell->getIndexPath().row;
-            if (row < 0 || static_cast<size_t>(row) >= displayedItems.size()) return true;
-            handleRemove(displayedItems[static_cast<size_t>(row)].id);
-            return true;
-        });
+    chips = ui::row();
+    chips->setHeight(48);
+    chips->setShrink(0);
+    chips->setPadding(0, 24, 0, 24);
+    const char* names[] = {"Tudo", "Ao Vivo", "Filmes", "Séries"};
+    for (int i = 0; i < 4; i++) {
+        auto* chip = new ui::Button("", names[i], ui::ButtonKind::Chip, [this, i]() { applyFilter(i); });
+        chip->onFocused = [this, i]() { applyFilter(i); };
+        chip->setMarginRight(8);
+        filterButtons.push_back(chip);
+        chips->addView(chip);
     }
-    this->addView(recycler);
+    addView(chips);
 
-    setStatus(allItems.empty() ? emptyMessage : "");
-    updateClock();
-}
-
-void LocalListContentView::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
-                                 brls::FrameContext* ctx) {
-    updateClock();
-    // Esta é a única lista do app com dados síncronos (já prontos no
-    // construtor) — todas as outras (categorias/episódios/busca) recarregam
-    // via rede DEPOIS da view estar montada, e nelas o foco por célula
-    // funciona. O reloadData() do primeiro layout roda cedo demais e deixa
-    // o foco preso no RecyclerFrame inteiro (seletor gigante); repetir o
-    // reload no primeiro draw — view visível e com layout final — reproduz
-    // o fluxo das listas que funcionam.
-    if (!initialReloadDone && recycler) {
-        initialReloadDone = true;
-        // Recarrega a lista e a mensagem de vazio já com o layout pronto.
-        applySearchFilter();
-    }
-    brls::Box::draw(vg, x, y, width, height, style, ctx);
-}
-
-void LocalListContentView::openSearch() {
-    brls::Application::getImeManager()->openForText(
-        [this](std::string text) { onSearchChanged(text); }, "Buscar", "Nome do item salvo", 60, searchQuery);
-}
-
-void LocalListContentView::updateClock() {
-    auto timeNow = std::chrono::system_clock::now();
-    auto inTimeT = std::chrono::system_clock::to_time_t(timeNow);
-    std::tm* local = std::localtime(&inTimeT);
-    if (!local) return;
-    auto tm = *local;
-
-    std::stringstream ss;
-    ss << std::put_time(&tm, "%H:%M");
-    if (ss.str() != lastClockText) {
-        lastClockText = ss.str();
-        clockLabel->setText(lastClockText);
-    }
-}
-
-void LocalListContentView::setStatus(const std::string& text) {
-    statusLabel->setText(text);
-    statusLabel->setVisibility(text.empty() ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
-}
-
-void LocalListContentView::onSearchChanged(const std::string& query) {
-    searchQuery = query;
-    applySearchFilter();
-}
-
-void LocalListContentView::applySearchFilter() {
-    iptv::SearchQuery query(searchQuery);
-
-    if (query.empty()) {
-        displayedItems = allItems;
-    } else {
-        displayedItems.clear();
-        for (const auto& item : allItems) {
-            if (query.score(item.name) >= 0) displayedItems.push_back(item);
+    grid = new ui::PosterGrid({6, 148, 222, 22, false, history});
+    grid->onSelect = [this](const iptv::CatalogItem& item) {
+        std::vector<iptv::CatalogItem> channels;
+        for (const auto& entry : all) {
+            if (entry.kind == iptv::ContentKind::Live) channels.push_back(entry);
         }
+        if (this->onSelect) this->onSelect(item, channels);
+    };
+    // Nos favoritos, desfavoritar tira o item da lista.
+    if (!history) grid->onFavoriteChanged = [this](const iptv::CatalogItem&) { reload(); };
+    addView(grid);
+
+    for (auto button : {std::make_pair(brls::BUTTON_LB, -1), std::make_pair(brls::BUTTON_RB, 1)}) {
+        int step = button.second;
+        registerAction("Filtro", button.first, [this, step](brls::View*) {
+            cycleFilter(step);
+            return true;
+        });
     }
+    if (history) {
+        registerAction("Remover", brls::BUTTON_BACK, [this](brls::View*) {
+            removeFocused();
+            return true;
+        });
+    }
+    reload();
+}
 
-    recycler->reloadData();
+bool LocalListContentView::matches(const iptv::CatalogItem& item, int filter) {
+    if (filter == 1) return item.kind == iptv::ContentKind::Live;
+    if (filter == 2) return item.kind == iptv::ContentKind::Vod;
+    if (filter == 3) return item.kind == iptv::ContentKind::Series || item.kind == iptv::ContentKind::Episode;
+    return true;
+}
 
-    if (clearButton)
-        clearButton->setVisibility(allItems.empty() ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
-
-    if (allItems.empty()) {
-        setStatus(emptyMessage);
-    } else if (displayedItems.empty()) {
-        setStatus("Nada encontrado.");
+void LocalListContentView::reload() {
+    all.clear();
+    if (history) {
+        for (const auto& entry : iptv::loadHistory()) all.push_back(iptv::fromFavoriteItem(entry));
     } else {
-        setStatus("");
+        for (const auto& entry : iptv::loadFavorites()) all.push_back(iptv::fromFavoriteItem(entry));
     }
+    for (int i = 1; i < 4; i++) {
+        bool any = std::any_of(all.begin(), all.end(), [i](const iptv::CatalogItem& c) { return matches(c, i); });
+        filterButtons[i]->setVisibility(any ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
+    }
+    bool empty = all.empty();
+    chips->setVisibility(empty ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+    if (clearButton) {
+        if (empty && ui::focusInside(clearButton)) brls::Application::giveFocus(grid);
+        clearButton->setVisibility(empty ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
+    }
+    applyFilter(filter);
 }
 
-int LocalListContentView::ItemsDataSource::numberOfRows(brls::RecyclerFrame*, int) {
-    return static_cast<int>(owner->displayedItems.size());
-}
+void LocalListContentView::applyFilter(int next) {
+    std::vector<iptv::CatalogItem> shown;
+    for (const auto& item : all) {
+        if (matches(item, next)) shown.push_back(item);
+    }
+    if (shown.empty() && next != 0 && !all.empty()) {
+        applyFilter(0);
+        return;
+    }
+    filter = next;
+    for (int i = 0; i < 4; i++) filterButtons[i]->setSelected(i == filter);
+    chips->setLastFocusedView(filterButtons[filter]);
 
-std::string LocalListContentView::ItemsDataSource::titleForHeader(brls::RecyclerFrame*, int) {
-    return owner->listTitle;
-}
-
-brls::RecyclerCell* LocalListContentView::ItemsDataSource::cellForHeader(brls::RecyclerFrame* recycler,
-                                                                          int section) {
-    brls::RecyclerCell* header = brls::RecyclerDataSource::cellForHeader(recycler, section);
-    // O RecyclerHeader padrão vem com altura AUTO e focável (herda de
-    // RecyclerCell) — a altura AUTO resolve errado como célula "detached" e
-    // o retângulo de foco saía gigante, cobrindo a lista inteira. Altura
-    // fixa igual à do cache (`heightForHeader`) + sem foco resolve os dois.
-    header->setHeight(44);
-    header->setFocusable(false);
-    return header;
-}
-
-float LocalListContentView::ItemsDataSource::heightForHeader(brls::RecyclerFrame*, int) {
-    // Altura real pro cabeçalho da seção 0 — com o padrão da lib (altura 0)
-    // o primeiro item da lista renderizava sem o texto (mesmo bug já
-    // corrigido na lista de episódios de série).
-    return 44;
-}
-
-brls::RecyclerCell* LocalListContentView::ItemsDataSource::cellForRow(brls::RecyclerFrame* recycler,
-                                                                       brls::IndexPath index) {
-    ListCell* cell = (ListCell*)recycler->dequeueReusableCell("Cell");
-    bool valid = index.row >= 0 && static_cast<size_t>(index.row) < owner->displayedItems.size();
-    cell->title->setText(valid ? owner->displayedItems[index.row].name : "");
-    // Altura explícita (bate com estimatedRowHeight): o XML da célula usa
-    // height=auto, e nesta lista a resolução automática do Yoga esticava o
-    // frame da célula — o retângulo de foco saía gigante.
-    cell->setHeight(48);
-    // Seletor de foco com 1030 (5px pra dentro da célula de cada lado, já
-    // compensando o meio-traço de 2,5px que o drawHighlight soma).
-    cell->setHighlightPadding(-7.5f);
-    return cell;
-}
-
-void LocalListContentView::handleRemove(const std::string& id) {
-    auto it = std::find_if(allItems.begin(), allItems.end(),
-                            [&](const iptv::FavoriteItem& f) { return f.id == id; });
-    if (it == allItems.end()) return;
-
-    if (onRemove) onRemove(*it);
-    allItems.erase(it);
-    // Reaproveita o filtro atual: refaz displayedItems + reloadData + status
-    // (inclusive a mensagem de lista vazia se esse era o último item).
-    applySearchFilter();
-    // A célula focada acabou de ser reciclada: devolve o foco a algo visível.
-    if (displayedItems.empty()) {
-        brls::Application::giveFocus(searchCell);
+    if (!shown.empty()) {
+        grid->setItems(shown);
+    } else if (history) {
+        grid->showMessage(ui::icon::history, "Nada assistido ainda",
+                          "O que você assistir aparece aqui, para continuar de onde parou.");
     } else {
-        brls::Application::giveFocus(recycler);
+        grid->showMessage(ui::icon::heartEmpty, "Nenhum favorito ainda",
+                          "Aperte X em qualquer título para guardá-lo aqui.");
     }
 }
 
-void LocalListContentView::confirmClearAll() {
-    brls::Dialog* dialog = new brls::Dialog(
-        "Limpar todo o histórico de visualização?\n\nAs posições para continuar de onde parou também serão apagadas.");
-    dialog->addButton("Cancelar", [] {});
-    dialog->addButton("Limpar", [this] {
-        onClearAll();
-        allItems.clear();
-        searchQuery.clear();
-        // O botão vai sumir: o foco precisa sair dele antes.
-        brls::Application::giveFocus(searchCell);
-        applySearchFilter();
-    });
-    dialog->open();
+void LocalListContentView::cycleFilter(int step) {
+    if (all.empty()) return;
+    int next = filter;
+    do {
+        next = (next + step + 4) % 4;
+    } while (filterButtons[next]->getVisibility() != brls::Visibility::VISIBLE);
+    bool inGrid = ui::focusInside(grid);
+    applyFilter(next);
+    if (inGrid)
+        grid->focusContent();
+    else
+        brls::Application::giveFocus(filterButtons[next]);
 }
 
-void LocalListContentView::ItemsDataSource::didSelectRowAt(brls::RecyclerFrame*, brls::IndexPath index) {
-    size_t globalIndex = static_cast<size_t>(index.row);
-    if (globalIndex >= owner->displayedItems.size()) return;
-    if (!owner->onSelect) return;
+void LocalListContentView::removeFocused() {
+    brls::View* view = brls::Application::getCurrentFocus();
+    if (!view || !ui::focusInside(grid)) return;
+    // Posição do pôster: linha da célula e coluna dentro dela.
+    auto* row = dynamic_cast<brls::RecyclerCell*>(view->getParent());
+    if (!row) return;
+    const auto& siblings = row->getChildren();
+    size_t column = std::find(siblings.begin(), siblings.end(), view) - siblings.begin();
+    size_t index = static_cast<size_t>(row->getIndexPath().row) * 6 + column;
+    const auto& items = grid->getItems();
+    if (index >= items.size()) return;
+    iptv::removeHistoryItem(items[index].id);
+    ui::toast("Removido do histórico");
+    reload();
+}
 
-    iptv::CatalogItem item = iptv::fromFavoriteItem(owner->displayedItems[globalIndex]);
-    std::vector<iptv::CatalogItem> liveItems;
-    for (const auto& f : owner->allItems) {
-        if (f.kind == iptv::ContentKind::Live) liveItems.push_back(iptv::fromFavoriteItem(f));
-    }
-    owner->onSelect(item, liveItems);
+void LocalListContentView::confirmClear() {
+    ui::showDialog("Limpar todo o histórico?", "Você também perde o ponto de onde parou.",
+                   {{"Cancelar", nullptr},
+                    {"Limpar",
+                     [this]() {
+                         iptv::clearHistory();
+                         reload();
+                         brls::Application::giveFocus(grid);
+                     },
+                     ui::ButtonKind::Danger}});
+}
+
+brls::View* LocalListContentView::getDefaultFocus() {
+    if (getLastFocusedView()) return Box::getDefaultFocus();
+    return grid->getDefaultFocus();
 }

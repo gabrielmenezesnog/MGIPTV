@@ -15,6 +15,7 @@ struct CatalogItem {
     std::string categoryId;
     std::string categoryName;
     long streamId = 0;  // 0 = não aplicável (ex.: canal vindo de playlist M3U)
+    long seriesId = 0;  // episódio: a série, para achar o anterior/próximo
     std::string containerExtension;
     std::string m3uUrl;  // presente quando o item vem de uma playlist M3U
 };

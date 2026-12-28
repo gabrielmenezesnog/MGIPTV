@@ -17,12 +17,42 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - Player com EPG (programação) nos canais ao vivo, zapping com Cima/Baixo,
   pausa/seek em filmes e episódios, barra de progresso
 - Retomada de reprodução ("Continuar de onde parou" / "Do início")
-- Busca global (botão R) com resultados em abas (Ao Vivo, Filmes, Séries),
+- Busca global (botão Y) com resultados em abas (Ao Vivo, Filmes, Séries),
   ignorando maiúsculas, acentos e pontuação; L/R trocam de aba, Y faz nova busca
 - Favoritos e histórico — armazenados **somente no cartão SD** (nenhum dado
   sai do console)
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
+
+## O que mudou na 1.3.0
+
+- **Interface nova:** menu lateral, grades com capas, fichas de filme e de série,
+  animação em todo carregamento e a lista de botões no rodapé.
+- **Voltar de um episódio** atualiza a lista com o que já foi assistido.
+- **Próximo episódio:** corrigido (inclusive a partir do Histórico), com aviso
+  "A seguir" no fim do episódio.
+- **Imagem travando com o áudio seguindo:** o player agora descarta quadros
+  atrasados e ressincroniza. O travamento não foi reproduzido em teste; se
+  continuar, abra uma issue.
+- **Atualização:** o arquivo novo passa a ser trocado ao fechar o app, e há o
+  botão "Reiniciar agora". Vindo da 1.2.0, abra o app **duas vezes** nesta
+  atualização.
+
+Os botões mudaram:
+
+| Botão | Nas listas | No player |
+|---|---|---|
+| A | abrir | pausar / continuar |
+| B | voltar | esconder os controles, depois sair |
+| X | favoritar | favoritar |
+| Y | buscar | áudio e legendas |
+| L / R | categoria, filtro ou temporada | anterior / próximo |
+| ZL / ZR | trocar de seção | volume |
+| + | menu (atualizações, sair da conta, fechar) | mostrar controles |
+| − | remover do histórico | mudo |
+
+No player, Esquerda / Direita volta ou avança 30 s; Cima / Baixo muda o volume
+(nos canais ao vivo, troca de canal).
 
 ## O que mudou na 1.2.0
 

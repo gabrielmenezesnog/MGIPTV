@@ -1,84 +1,64 @@
 #pragma once
 
 #include <borealis.hpp>
+#include <atomic>
 #include <functional>
+#include <map>
+#include <memory>
 #include <vector>
 
 #include "data/catalog_repository.hpp"
 #include "data/storage.hpp"
+#include "ui/poster_grid.hpp"
 
-// Painel de uma aba de conteúdo: categorias numa barra lateral à esquerda +
-// lista de itens à direita. Porte de `Sidebar.tsx` + `ContentGrid.tsx`. A
-// busca em si mora em `SearchActivity` (tela separada, ver esse arquivo pro
-// porquê) — esta view só ainda mantém o cache de "todos os itens da aba"
-// usado pelo "Surpreenda-me".
+// Uma seção do catálogo: categorias à esquerda, grade à direita.
 class CatalogContentView : public brls::Box {
   public:
-    // `tab` só é relevante quando `auth.mode == Xtream`; no modo M3U as
-    // categorias vêm do parse único da playlist.
-    CatalogContentView(iptv::StoredAuth auth, iptv::ContentTab tab, std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> onSelect);
+    using OnSelect = std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)>;
 
+    CatalogContentView(iptv::StoredAuth auth, iptv::ContentTab tab, OnSelect onSelect,
+                       std::function<void()> onSearch);
+
+    // B: da grade volta às categorias. Falso quando já não há para onde.
+    bool back();
+    // Atualiza selos e progresso ao voltar de outra tela.
+    void refresh();
+
+    brls::View* getDefaultFocus() override;
     void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
               brls::FrameContext* ctx) override;
 
   private:
-    class CategoriesDataSource : public brls::RecyclerDataSource {
-      public:
-        explicit CategoriesDataSource(CatalogContentView* owner) : owner(owner) {}
-        int numberOfRows(brls::RecyclerFrame* recycler, int section) override;
-        brls::RecyclerCell* cellForRow(brls::RecyclerFrame* recycler, brls::IndexPath index) override;
-        void didSelectRowAt(brls::RecyclerFrame* recycler, brls::IndexPath index) override;
-
-      private:
-        CatalogContentView* owner;
-    };
-
-    class ItemsDataSource : public brls::RecyclerDataSource {
-      public:
-        explicit ItemsDataSource(CatalogContentView* owner) : owner(owner) {}
-        int numberOfRows(brls::RecyclerFrame* recycler, int section) override;
-        brls::RecyclerCell* cellForRow(brls::RecyclerFrame* recycler, brls::IndexPath index) override;
-        void didSelectRowAt(brls::RecyclerFrame* recycler, brls::IndexPath index) override;
-
-      private:
-        CatalogContentView* owner;
-    };
+    class Categories;
 
     iptv::StoredAuth auth;
     iptv::ContentTab tab;
     bool isM3u;
-    std::function<void(iptv::CatalogItem, std::vector<iptv::CatalogItem>)> onSelect;
+    OnSelect onSelect;
 
-    brls::Box* contentRow = nullptr;
-    brls::RecyclerFrame* categoriesRecycler = nullptr;
-    brls::RecyclerFrame* itemsRecycler = nullptr;
-    brls::Label* categoriesStatusLabel = nullptr;
-    brls::Label* itemsStatusLabel = nullptr;
-    brls::ProgressSpinner* categoriesSpinner = nullptr;
-    brls::ProgressSpinner* itemsSpinner = nullptr;
-    brls::Label* clockLabel = nullptr;
-    std::string lastClockText;
+    ui::Header* header = nullptr;
+    ui::Button* surprise = nullptr;
+    brls::Box* sidebar = nullptr;
+    brls::RecyclerFrame* list = nullptr;
+    ui::StatusPane* listPane = nullptr;
+    ui::PosterGrid* grid = nullptr;
 
     std::vector<iptv::Category> categories;
-    std::vector<iptv::CatalogItem> items;
     std::vector<iptv::M3uCategory> m3uCache;
-    // Resposta de uma categoria antiga que chega atrasada é descartada.
-    unsigned itemsRequest = 0;
-    bool surpriseLoading = false;
-
-    // "Surpreenda-me" (só aba Filmes, modo Xtream) — sorteia entre TODOS os
-    // filmes (não só a categoria selecionada). `kSectionCount`/`allByTab`
-    // seguem o mesmo agrupamento Ao Vivo/Filmes/Séries que a busca global
-    // usava; mantido aqui só pelo índice de Filmes.
-    static constexpr int kSectionCount = 3;
-    std::vector<iptv::CatalogItem> allByTab[kSectionCount];
-    bool allByTabLoaded[kSectionCount] = {false, false, false};
+    int selected = -1;
+    bool failed = false;
+    bool listPending = false;
+    unsigned focusToken = 0;
+    // Pedido atual: os enfileirados e já ultrapassados nem vão à rede.
+    std::shared_ptr<std::atomic<unsigned>> request = std::make_shared<std::atomic<unsigned>>(0);
+    // Últimas categorias abertas, da mais antiga para a mais nova.
+    std::vector<std::pair<std::string, std::vector<iptv::CatalogItem>>> recent;
+    std::vector<iptv::CatalogItem> allMovies;
 
     void loadCategories();
-    void updateClock();
-    void selectCategory(size_t index);
-    void setItemsStatus(const std::string& text, bool loading = false);
-
-    void pickSurpriseVod();
-    void applySurprise();
+    void showCategories();
+    void selectCategory(int index);
+    void showItems(const std::vector<iptv::CatalogItem>& items);
+    void stepCategory(int step);
+    void pickSurprise();
 };

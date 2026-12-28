@@ -5,6 +5,7 @@
 #include "activity/login_activity.hpp"
 #include "data/auth_repository.hpp"
 #include "data/updater.hpp"
+#include "ui/kit.hpp"
 #include "ui/update_prompt.hpp"
 
 /**
@@ -33,7 +34,8 @@ int main(int argc, char* argv[]) {
     // via brls::async(), e curl_global_init() não é thread-safe.
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
-    brls::Platform::APP_LOCALE_DEFAULT = brls::LOCALE_AUTO;
+    // O app é todo em português, qualquer que seja o idioma do console.
+    brls::Platform::APP_LOCALE_DEFAULT = brls::LOCALE_PT_BR;
 
     if (!brls::Application::init()) {
         brls::Logger::error("Unable to init Borealis application");
@@ -43,27 +45,7 @@ int main(int argc, char* argv[]) {
     brls::Application::createWindow("MGIPTV");
     brls::Application::getPlatform()->setThemeVariant(brls::ThemeVariant::DARK);
     brls::Application::setGlobalQuit(false);
-
-    // Cores extraídas do próprio logo (resources/img/logo_switch.png): azul
-    // e vermelho dos Joy-Con — troca o azul/verde-água genérico padrão da
-    // borealis por algo com identidade de verdade. Só o tema escuro importa
-    // (setThemeVariant acima sempre força DARK).
-    {
-        NVGcolor joyconBlue = nvgRGB(2, 177, 244);
-        NVGcolor joyconRed = nvgRGB(251, 35, 36);
-        brls::Theme& dark = brls::Theme::getDarkTheme();
-        dark.addColor("brls/accent", joyconBlue);
-        dark.addColor("brls/click_pulse", nvgRGBA(2, 177, 244, 38));
-        dark.addColor("brls/highlight/color1", joyconBlue);
-        dark.addColor("brls/highlight/color2", joyconRed);
-        dark.addColor("brls/sidebar/active_item", joyconBlue);
-        dark.addColor("brls/button/primary_enabled_background", joyconBlue);
-        dark.addColor("brls/button/primary_enabled_text", nvgRGB(255, 255, 255));
-        dark.addColor("brls/button/highlight_enabled_text", joyconBlue);
-        dark.addColor("brls/button/highlight_disabled_text", joyconBlue);
-        dark.addColor("brls/list/listItem_value_color", joyconBlue);
-        dark.addColor("brls/slider/line_filled", joyconBlue);
-    }
+    ui::applyTheme();
 
     iptv::StoredAuth restoredAuth;
     if (iptv::tryRestoreAuth(restoredAuth)) {

@@ -5,10 +5,11 @@
 #include <memory>
 #include <string>
 
-// Camada de controles sobre o vídeo: barra com tempo e botões, aviso de
-// pausa/fim e mensagens curtas ("+30 s", "Volume 80%"). Não conhece o mpv:
-// quem usa informa o estado e recebe as ações. Os botões respondem a toque;
-// no controle, cada um mostra o botão físico correspondente.
+#include "ui/kit.hpp"
+
+// Camada de controles sobre o vídeo. Não conhece o mpv: quem usa informa o
+// estado e recebe as ações. Os botões respondem a toque; no controle, cada um
+// mostra o botão físico correspondente.
 class PlayerControls : public brls::Box {
   public:
     struct Actions {
@@ -17,52 +18,75 @@ class PlayerControls : public brls::Box {
         std::function<void()> forward;
         std::function<void()> previous;
         std::function<void()> next;
-        std::function<void()> volumeDown;
-        std::function<void()> volumeUp;
         std::function<void()> mute;
         std::function<void()> options;
+        std::function<void()> favorite;
+        std::function<void()> cancelNext;
         std::function<void(double fraction)> seekTo;
         // Avisa quando a barra aparece ou some (a legenda sobe junto).
         std::function<void(bool)> barVisible;
     };
 
-    // `seekable` = filme/episódio; `hasNeighbors` = há canal/episódio
-    // anterior e próximo.
-    PlayerControls(bool seekable, bool hasNeighbors, Actions actions);
+    PlayerControls(bool live, Actions actions);
     ~PlayerControls() override;
 
+    void setTitle(const std::string& overline, const std::string& title);
+    // Canal ao vivo: programa atual e o seguinte (vazio = sem programação).
+    void setProgramme(const std::string& now, const std::string& next);
+    void setNeighbors(bool any, bool hasPrevious, bool hasNext);
     void setTime(double position, double duration);
     void setState(bool paused, bool ended, bool muted);
-    // Mostra a barra; some sozinha em 4 s, menos pausado ou no fim.
+    void setFavorite(bool favorite);
+    void showNextCard(const std::string& title, int seconds);
+    void hideNextCard();
+    bool isNextCardShown();
+
+    // Mostra a barra; some sozinha em 4 s, menos pausado.
     void show();
     void hide();
-  private:
-    void setBarVisible(bool visible);
-
-  public:
+    bool isBarShown();
+    void toggle();
     void toast(const std::string& message);
 
-  private:
-    brls::Box* makeButton(const std::string& text, const std::string& key, std::function<void()> action,
-                          brls::Label** textLabel = nullptr);
+    void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+              brls::FrameContext* ctx) override;
 
+  private:
+    bool live;
     Actions actions;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
-    brls::Box* bar = nullptr;
+    brls::Box* top = nullptr;
+    brls::Box* bottom = nullptr;
     brls::Box* stateBox = nullptr;
-    brls::Box* pauseIcon = nullptr;
-    brls::Label* stateLabel = nullptr;
+    ui::Icon* stateIcon = nullptr;
+    brls::Label* overline = nullptr;
+    brls::Label* title = nullptr;
+    brls::Label* clock = nullptr;
+    brls::Label* nowLabel = nullptr;
+    brls::Label* nextLabel = nullptr;
     brls::Label* toastLabel = nullptr;
-    brls::Label* timeLabel = nullptr;
-    brls::Label* playLabel = nullptr;
-    brls::Label* muteLabel = nullptr;
+    brls::Label* elapsed = nullptr;
+    brls::Label* total = nullptr;
     brls::Rectangle* progressFill = nullptr;
-    float progressWidth = 0;
+    brls::Box* knob = nullptr;
+    brls::Box* previousButton = nullptr;
+    brls::Box* nextButton = nullptr;
+    brls::Box* nextCard = nullptr;
+    brls::Label* nextCountdown = nullptr;
+    brls::Label* nextTitle = nullptr;
+    ui::Icon* playIcon = nullptr;
+    ui::Icon* muteIcon = nullptr;
+    ui::Icon* favoriteIcon = nullptr;
 
     double duration = 0;
     bool dragging = false;
     bool sticky = false;  // pausado ou no fim: a barra não some
     size_t hideToken = 0;
     size_t toastToken = 0;
+
+    brls::Box* makeButton(const char* glyph, const char* key, std::function<void()> action, ui::Icon** icon = nullptr,
+                          bool primary = false);
+    void setBarVisible(bool visible);
+    void setProgress(float fraction);
 };
