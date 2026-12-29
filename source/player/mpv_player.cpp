@@ -222,6 +222,8 @@ bool MpvPlayer::isBuffering() const {
 
 void MpvPlayer::stop() {
     if (!handle) return;
+    // O `stop` é assíncrono: sem isto a posição do arquivo antigo ainda é lida.
+    fileLoaded = false;
     mpv_command_string(handle, "stop");
 }
 

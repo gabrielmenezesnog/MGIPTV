@@ -47,6 +47,8 @@ class PlayerControls : public brls::Box {
     bool isBarShown();
     void toggle();
     void toast(const std::string& message);
+    // Aviso que fica até ser trocado; vazio esconde.
+    void setNotice(const std::string& message);
 
     void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
               brls::FrameContext* ctx) override;
@@ -66,6 +68,7 @@ class PlayerControls : public brls::Box {
     brls::Label* nowLabel = nullptr;
     brls::Label* nextLabel = nullptr;
     brls::Label* toastLabel = nullptr;
+    brls::Label* noticeLabel = nullptr;
     brls::Label* elapsed = nullptr;
     brls::Label* total = nullptr;
     brls::Rectangle* progressFill = nullptr;

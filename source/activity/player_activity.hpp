@@ -51,12 +51,24 @@ class PlayerActivity : public brls::Activity {
     unsigned epgRequest = 0;
     // Depois de trocar de item o provedor pode ainda contar a conexão antiga.
     int retries = 0;
+    // Reconexão: provedores derrubam o stream no meio, muitas vezes sem erro.
+    int reconnects = 0;          // tentativas desde a última reprodução saudável
+    int waitingSeconds = 0;      // esperando o primeiro quadro
+    int stalledSeconds = 0;      // tocando, mas a posição não anda
+    int healthySeconds = 0;
+    double watchedPosition = -1;
+    double droppedAt = -1;       // onde o filme/episódio foi cortado da última vez
     int desyncSeconds = 0;
     bool nextDismissed = false;
     int nextCountdown = -1;
 
     int position() const;  // posição do item na lista, ou -1
-    void playCurrentItem(double startSeconds);
+    void playCurrentItem(double startSeconds, bool reconnecting = false);
+    void watchStream(unsigned generation);  // uma vez por segundo
+    void reconnect();
+    void resetReconnect();
+    // O mpv chegou ao fim porque a conexão caiu, não porque o vídeo acabou.
+    bool cutOff() const;
     void resumeAndPlay();
     void showPlaybackError(const std::string& message);
     void onPlaybackError(const std::string& message);

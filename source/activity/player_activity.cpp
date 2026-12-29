@@ -15,6 +15,16 @@ namespace {
 
 constexpr int kNextCardSeconds = 10;
 
+// Espera antes de cada reconexão. Esgotadas, mostra o erro (de 2,5 a 5 min ao
+// todo, conforme o servidor recuse na hora ou fique mudo).
+constexpr int kReconnectDelays[] = {1, 2, 4, 8, 10, 15, 20, 30, 30, 30};
+constexpr int kMaxReconnects = sizeof(kReconnectDelays) / sizeof(kReconnectDelays[0]);
+constexpr int kStallSeconds = 12;           // ao vivo sem avançar
+constexpr int kOpenTimeoutSeconds = 35;     // primeira abertura
+constexpr int kReconnectTimeoutSeconds = 15;
+constexpr int kHealthySeconds = 5;          // tocando isso, a contagem zera
+constexpr double kEarlyEndSeconds = 60;     // sobra mínima para ser um corte
+
 std::string formatEpgTime(const std::string& datetime) {
     size_t spacePos = datetime.find(' ');
     if (spacePos != std::string::npos && datetime.size() >= spacePos + 6) {
@@ -188,8 +198,10 @@ void PlayerActivity::resumeAndPlay() {
     if (resume > 0) controls->toast("Continuando de " + ui::clockTime(resume));
 }
 
-void PlayerActivity::playCurrentItem(double startSeconds) {
+void PlayerActivity::playCurrentItem(double startSeconds, bool reconnecting) {
     playbackStarted = false;
+    waitingSeconds = stalledSeconds = healthySeconds = 0;
+    watchedPosition = -1;
     lastPosition = 0;
     lastKnownDuration = 0;
     savedPosition = -1;
@@ -223,16 +235,94 @@ void PlayerActivity::playCurrentItem(double startSeconds) {
     mpvView->setReadyToRender(true);
     controls->show();
 
+    watchStream(generation);
+    if (!reconnecting) iptv::recordHistory(iptv::toFavoriteItem(item));
+}
+
+void PlayerActivity::watchStream(unsigned generation) {
     auto aliveFlag = alive;
-    brls::delay(35000, [this, aliveFlag, generation]() {
-        if (!*aliveFlag || generation != playbackGeneration || playbackStarted) return;
-        if (!errorPane->isShown()) showPlaybackError("Sem resposta do servidor.");
+    brls::delay(1000, [this, aliveFlag, generation]() {
+        if (!*aliveFlag || generation != playbackGeneration || errorPane->isShown()) return;
+        iptv::MpvPlayer* player = mpvView->player();
+        if (!playbackStarted) {
+            int limit = reconnects > 0 ? kReconnectTimeoutSeconds : kOpenTimeoutSeconds;
+            if (++waitingSeconds >= limit) {
+                if (reconnects > 0)
+                    reconnect();
+                else
+                    showPlaybackError("Sem resposta do servidor.");
+                return;
+            }
+        } else if (cutOff()) {
+            reconnect();
+            return;
+        } else if (!player->isEnded()) {
+            double now = player->getPositionSeconds();
+            bool moved = now >= 0 && std::fabs(now - watchedPosition) > 0.1;
+            watchedPosition = now;
+            stalledSeconds = moved || player->isPaused() ? 0 : stalledSeconds + 1;
+            if (moved && ++healthySeconds >= kHealthySeconds) reconnects = 0;
+            // Filme parado é só rede lenta: quem encerra é o mpv.
+            if (isLive && stalledSeconds >= kStallSeconds) {
+                reconnect();
+                return;
+            }
+        }
+        watchStream(generation);
     });
-    iptv::recordHistory(iptv::toFavoriteItem(item));
+}
+
+void PlayerActivity::reconnect() {
+    // Se ainda nem tinha voltado a tocar, mantém o ponto da tentativa anterior.
+    double resume = !playbackStarted ? pendingResumeSeconds : isLive ? -1 : lastPosition;
+    if (playbackStarted && !isLive) {
+        droppedAt = lastPosition;
+        saveProgress();
+    }
+    if (reconnects >= kMaxReconnects) {
+        pendingResumeSeconds = resume;
+        playbackStarted = false;
+        mpvView->player()->stop();
+        showPlaybackError("O sinal caiu e não voltou. Verifique a internet ou tente mais tarde.");
+        return;
+    }
+    int delay = kReconnectDelays[reconnects++];
+    pendingResumeSeconds = resume;
+    playbackStarted = false;
+    unsigned generation = ++playbackGeneration;
+    mpvView->player()->stop();
+    spinner->setVisibility(brls::Visibility::VISIBLE);
+    controls->hideNextCard();
+    controls->setState(false, false, mpvView->player()->isMuted());
+    controls->setNotice("Sinal caiu. Reconectando (" + std::to_string(reconnects) + " de " +
+                        std::to_string(kMaxReconnects) + ")");
+    auto aliveFlag = alive;
+    brls::delay(delay * 1000, [this, aliveFlag, generation, resume]() {
+        if (*aliveFlag && generation == playbackGeneration) playCurrentItem(resume, true);
+    });
+}
+
+void PlayerActivity::resetReconnect() {
+    reconnects = 0;
+    droppedAt = -1;
+    controls->setNotice("");
+}
+
+bool PlayerActivity::cutOff() const {
+    if (!mpvView->player()->isEnded()) return false;
+    if (isLive) return true;  // ao vivo não tem fim
+    // Cortar duas vezes no mesmo ponto quer dizer que o arquivo acaba ali.
+    return lastKnownDuration > 0 && lastKnownDuration - lastPosition > kEarlyEndSeconds &&
+           std::fabs(lastPosition - droppedAt) > 5;
 }
 
 void PlayerActivity::onPlaybackError(const std::string& message) {
-    if (!playbackStarted && retries > 0) {
+    // Caiu no meio, ou uma reconexão falhou: tenta de novo sozinho.
+    if (playbackStarted || reconnects > 0) {
+        reconnect();
+        return;
+    }
+    if (retries > 0) {
         retries--;
         unsigned generation = playbackGeneration;
         double resume = pendingResumeSeconds;
@@ -248,9 +338,13 @@ void PlayerActivity::onPlaybackError(const std::string& message) {
 void PlayerActivity::showPlaybackError(const std::string& message) {
     spinner->setVisibility(brls::Visibility::GONE);
     controls->hideNextCard();
+    controls->setNotice("");
     double resume = playbackStarted && !isLive ? lastPosition : pendingResumeSeconds;
     errorPane->message(ui::icon::error, "Não foi possível reproduzir", message, "Tentar de novo",
-                       [this, resume]() { playCurrentItem(resume); }, true);
+                       [this, resume]() {
+                           resetReconnect();
+                           playCurrentItem(resume);
+                       }, true);
     brls::Application::giveFocus(errorPane->focusTarget());
 }
 
@@ -260,6 +354,7 @@ void PlayerActivity::onTick(double current, double duration) {
         playbackStarted = true;
         retries = 0;
         spinner->setVisibility(brls::Visibility::GONE);
+        controls->setNotice("");
         if (errorPane->isShown()) {
             brls::Application::giveFocus(rootBox);
             errorPane->hide();
@@ -290,7 +385,8 @@ void PlayerActivity::onTick(double current, double duration) {
 }
 
 void PlayerActivity::updateNextCard() {
-    if (item.kind != iptv::ContentKind::Episode || nextDismissed) return;
+    // Um corte de conexão não pode pular para o próximo episódio.
+    if (item.kind != iptv::ContentKind::Episode || nextDismissed || cutOff()) return;
     int index = position();
     if (index < 0 || index + 1 >= static_cast<int>(playlist.size())) return;
     bool ended = mpvView->player()->isEnded();
@@ -386,6 +482,7 @@ void PlayerActivity::playNeighbor(int step) {
     nextDismissed = false;
     nextCountdown = -1;
     retries = 2;
+    resetReconnect();
     mpvView->player()->stop();
     refreshChrome();
     size_t dash = item.kind == iptv::ContentKind::Episode ? item.name.find(" - ") : std::string::npos;
@@ -420,8 +517,10 @@ void PlayerActivity::toggleFavorite() {
 
 void PlayerActivity::refreshState() {
     iptv::MpvPlayer* player = mpvView->player();
-    bool ended = !isLive && player->isEnded();
-    controls->setState(playbackStarted && player->isPaused() && !ended, playbackStarted && ended, player->isMuted());
+    // Corte de conexão deixa o mpv pausado no fim: não é pausa nem fim.
+    bool atEnd = player->isEnded();
+    bool ended = atEnd && !cutOff();
+    controls->setState(playbackStarted && player->isPaused() && !atEnd, playbackStarted && ended, player->isMuted());
 }
 
 void PlayerActivity::showOptions() {

@@ -52,7 +52,13 @@ brls::Box* PlayerControls::makeButton(const char* glyph, const char* key, std::f
     auto* circle = disc(primary ? 60 : 52, primary ? ui::accent() : nvgRGBA(255, 255, 255, 30));
     auto* icon = new ui::Icon(glyph, 28, primary ? ui::onAccent() : white());
     circle->addView(icon);
-    holder->addView(circle);
+    // Mesma faixa para todos: o botão principal é maior, e sem isto o centro
+    // dele (e o glifo embaixo) ficava mais baixo que o dos outros.
+    auto* slot = ui::row();
+    slot->setHeight(60);
+    slot->setJustifyContent(brls::JustifyContent::CENTER);
+    slot->addView(circle);
+    holder->addView(slot);
     auto* hint = ui::label(key, 18, ui::t2());
     hint->setMarginTop(4);
     holder->addView(hint);
@@ -230,6 +236,20 @@ PlayerControls::PlayerControls(bool live, Actions callbacks) : live(live), actio
     show_(toastLabel, false);
     addView(toastLabel);
 
+    // Logo abaixo do spinner do centro.
+    noticeLabel = ui::label("", 16, white());
+    noticeLabel->setPositionType(brls::PositionType::ABSOLUTE);
+    noticeLabel->setPositionTop(420);
+    noticeLabel->setPositionLeft(440);
+    noticeLabel->setWidth(400);
+    noticeLabel->setHeight(40);
+    noticeLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    noticeLabel->setBackgroundColor(ui::glass());
+    noticeLabel->setCornerRadius(20);
+    noticeLabel->setSingleLine(true);
+    show_(noticeLabel, false);
+    addView(noticeLabel);
+
     nextCard = ui::column();
     nextCard->setPositionType(brls::PositionType::ABSOLUTE);
     nextCard->setPositionRight(48);
@@ -371,6 +391,11 @@ void PlayerControls::toast(const std::string& message) {
         toastToken = 0;
         show_(toastLabel, false);
     });
+}
+
+void PlayerControls::setNotice(const std::string& message) {
+    noticeLabel->setText(message);
+    show_(noticeLabel, !message.empty());
 }
 
 void PlayerControls::draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,

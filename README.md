@@ -24,6 +24,15 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.3.2
+
+- **Canal que caía e ficava parado:** o player agora percebe quando o sinal cai
+  ou congela e reconecta sozinho, com aviso na tela. Se depois de várias
+  tentativas o sinal não voltar, aparece o botão "Tentar de novo".
+- **Filme ou episódio cortado no meio:** não é mais tratado como o fim; o player
+  reconecta e continua do mesmo ponto.
+- **Botões do player alinhados.**
+
 ## O que mudou na 1.3.1
 
 - O `.nro` não leva mais fontes proprietárias: o app usa as fontes do console.
