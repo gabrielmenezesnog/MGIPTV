@@ -295,7 +295,7 @@ bool CatalogContentView::back() {
 }
 
 void CatalogContentView::refresh() {
-    if (!grid->getItems().empty()) grid->setItems(std::vector<iptv::CatalogItem>(grid->getItems()));
+    grid->refresh();
 }
 
 brls::View* CatalogContentView::getDefaultFocus() {

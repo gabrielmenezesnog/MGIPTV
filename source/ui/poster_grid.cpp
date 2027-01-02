@@ -101,21 +101,8 @@ class PosterSlot : public brls::Box {
         placeholder->setText(kindIcon(item.kind));
         // Logos de canal aparecem inteiros, mesmo numa grade de pôsteres.
         shape(spec.fit || item.kind == iptv::ContentKind::Live);
-        show(favorite, iptv::isFavorite(item.id));
-
-        bool seen = iptv::isWatched(item.id);
-        double fraction = 0, left = 0;
-        if (auto progress = iptv::getProgress(item.id)) {
-            fraction = progress->positionSeconds / progress->durationSeconds;
-            left = progress->durationSeconds - progress->positionSeconds;
-            if (fraction >= 0.9) seen = true;
-        }
-        bool partial = fraction > 0.02 && fraction < 0.9;
-        show(watched, seen && !partial);
-        show(track, partial);
-        show(fill, partial);
-        if (partial) fill->setWidth((spec.width - 16) * static_cast<float>(fraction));
-        if (remaining) remaining->setText(partial ? minutesLeft(left) : " ");
+        id = item.id;
+        updateState(item);
 
         if (item.logo.empty()) return;
         loading = true;
@@ -157,6 +144,25 @@ class PosterSlot : public brls::Box {
         });
     }
 
+    // Selos e progresso: mudam enquanto a capa continua a mesma.
+    void updateState(const iptv::CatalogItem& item) {
+        show(favorite, iptv::isFavorite(item.id));
+
+        bool seen = iptv::isWatched(item.id);
+        double fraction = 0, left = 0;
+        if (auto progress = iptv::getProgress(item.id)) {
+            fraction = progress->positionSeconds / progress->durationSeconds;
+            left = progress->durationSeconds - progress->positionSeconds;
+            if (fraction >= 0.9) seen = true;
+        }
+        bool partial = fraction > 0.02 && fraction < 0.9;
+        show(watched, seen && !partial);
+        show(track, partial);
+        show(fill, partial);
+        if (partial) fill->setWidth((spec.width - 16) * static_cast<float>(fraction));
+        if (remaining) remaining->setText(partial ? minutesLeft(left) : " ");
+    }
+
     void clear() {
         ++*generation;
         *failed = false;
@@ -187,6 +193,9 @@ class PosterSlot : public brls::Box {
     }
 
     void setFavorite(bool value) { show(favorite, value); }
+
+    std::string id;
+    size_t position = 0;
 
   private:
     GridSpec spec;
@@ -261,6 +270,16 @@ class PosterRow : public brls::RecyclerCell {
     std::vector<PosterSlot*> slots;
 };
 
+void collectSlots(brls::View* view, std::vector<PosterSlot*>& slots) {
+    if (auto* slot = dynamic_cast<PosterSlot*>(view)) {
+        slots.push_back(slot);
+        return;
+    }
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (brls::View* child : box->getChildren()) collectSlots(child, slots);
+    }
+}
+
 }  // namespace
 
 class PosterGrid::Source : public brls::RecyclerDataSource {
@@ -285,6 +304,7 @@ class PosterGrid::Source : public brls::RecyclerDataSource {
                 slot->setVisibility(brls::Visibility::INVISIBLE);
                 continue;
             }
+            slot->position = position;
             slot->set(grid->items[position]);
             slot->registerClickAction([grid, position](brls::View*) {
                 if (position < grid->items.size() && grid->onSelect) {
@@ -355,7 +375,37 @@ void PosterGrid::setItems(std::vector<iptv::CatalogItem> next) {
     holdFocus();
     if (focusInside(pane)) wantFocus = true;
     items = std::move(next);
+    keepPosition = false;
     pending = true;
+}
+
+void PosterGrid::updateItems(std::vector<iptv::CatalogItem> next) {
+    if (pending) {
+        items = std::move(next);
+        return;
+    }
+    if (items.empty()) {
+        setItems(std::move(next));
+        return;
+    }
+    bool same = std::equal(items.begin(), items.end(), next.begin(), next.end(),
+                           [](const iptv::CatalogItem& a, const iptv::CatalogItem& b) { return a.id == b.id; });
+    items = std::move(next);
+    if (same) {
+        refresh();
+        return;
+    }
+    keepPosition = true;
+    pending = true;
+}
+
+void PosterGrid::refresh() {
+    std::vector<PosterSlot*> slots;
+    collectSlots(recycler, slots);
+    for (PosterSlot* slot : slots) {
+        if (slot->position < items.size() && slot->id == items[slot->position].id)
+            slot->updateState(items[slot->position]);
+    }
 }
 
 void PosterGrid::showLoading() {
@@ -388,17 +438,55 @@ void PosterGrid::draw(NVGcontext* vg, float x, float y, float width, float heigh
     // Recarrega só com a view na tela e com o tamanho final.
     if (pending && width > 0) {
         pending = false;
-        // A lista da borealis lê fora do vetor ao recarregar vazia: só esconde.
-        recycler->setVisibility(items.empty() ? brls::Visibility::INVISIBLE : brls::Visibility::VISIBLE);
-        if (!items.empty()) {
-            recycler->reloadData();
-            bool grab = wantFocus && focusInside(this);
-            pane->hide();
-            if (grab) brls::Application::giveFocus(recycler);
-            wantFocus = false;
-        }
+        reload();
     }
     Box::draw(vg, x, y, width, height, style, ctx);
+}
+
+void PosterGrid::reload() {
+    // O foco é lido aqui, e não quando os itens chegaram: ao voltar de outra
+    // tela, a borealis só o devolve depois do `onResume`.
+    bool inList = focusInside(recycler);
+    auto* focused = inList ? dynamic_cast<PosterSlot*>(brls::Application::getCurrentFocus()) : nullptr;
+    bool keep = keepPosition && focused;
+    keepPosition = false;
+
+    // A lista da borealis lê fora do vetor ao recarregar vazia: só esconde.
+    recycler->setVisibility(items.empty() ? brls::Visibility::INVISIBLE : brls::Visibility::VISIBLE);
+    if (items.empty()) {
+        if (inList) brls::Application::giveFocus(pane->focusTarget());
+        return;
+    }
+
+    size_t target = 0;
+    float offset = recycler->getContentOffsetY();
+    bool sameRow = false;
+    if (keep) {
+        auto same = std::find_if(items.begin(), items.end(),
+                                 [focused](const iptv::CatalogItem& item) { return item.id == focused->id; });
+        target = same != items.end() ? static_cast<size_t>(same - items.begin())
+                                     : std::min(focused->position, items.size() - 1);
+        sameRow = target / spec.columns == focused->position / spec.columns;
+    }
+    recycler->setDefaultCellFocus(brls::IndexPath(0, target / spec.columns));
+    recycler->reloadData();
+    bool grab = wantFocus && focusInside(this);
+    pane->hide();
+    wantFocus = false;
+
+    // Continuando na mesma linha, a lista não rola um pixel.
+    if (sameRow) recycler->setContentOffsetY(offset, false);
+    if (keep) {
+        std::vector<PosterSlot*> slots;
+        collectSlots(recycler, slots);
+        for (PosterSlot* slot : slots) {
+            if (slot->position == target && slot->id == items[target].id) {
+                brls::Application::giveFocus(slot);
+                return;
+            }
+        }
+    }
+    if (grab || inList) brls::Application::giveFocus(recycler);
 }
 
 brls::View* PosterGrid::getDefaultFocus() {

@@ -49,5 +49,6 @@ class SeriesEpisodesActivity : public brls::Activity {
     // Episódio do botão "Continuar": temporada, linha e rótulo.
     void resumeTarget(size_t& season, int& row, std::string& label) const;
     void updateResume();
+    void refreshCells(brls::View* view);
     void playEpisode(size_t season, int row);
 };

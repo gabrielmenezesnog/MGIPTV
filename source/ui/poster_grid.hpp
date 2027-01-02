@@ -27,6 +27,11 @@ class PosterGrid : public brls::Box {
 
     void setSpec(GridSpec spec);
     void setItems(std::vector<iptv::CatalogItem> items);
+    // Troca os itens sem tirar o usuário do lugar: mantém o foco no mesmo título
+    // (ou na mesma posição, se ele saiu da lista).
+    void updateItems(std::vector<iptv::CatalogItem> items);
+    // Só atualiza selos e progresso das capas na tela, sem recarregar a lista.
+    void refresh();
     void showLoading();
     void showMessage(const std::string& glyph, const std::string& title, const std::string& text,
                      const std::string& button = "", std::function<void()> action = nullptr, bool isError = false);
@@ -49,9 +54,11 @@ class PosterGrid : public brls::Box {
     StatusPane* pane = nullptr;
     bool pending = false;
     bool wantFocus = false;
+    bool keepPosition = false;
 
     void buildRecycler();
     void holdFocus();
+    void reload();
 };
 
 }  // namespace ui

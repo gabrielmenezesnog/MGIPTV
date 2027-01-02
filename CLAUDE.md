@@ -299,8 +299,10 @@ Pôster preenche (`FILL`); logo de canal aparece inteiro (`FIT`).
   player: cancela "A seguir" → esconde controles → sai.
 - A grade nunca nasce vazia: a primeira categoria já vem selecionada.
 - Carregar ao focar só depois que o foco parar (debounce).
-- Voltar de outra tela atualiza favoritos e progresso (`onResume`) e refoca o
-  item certo.
+- Voltar de outra tela atualiza favoritos e progresso (`onResume`) **sem sair do
+  lugar**: mesmo item focado, mesma rolagem. Na grade, use `PosterGrid::refresh`
+  (só selos) ou `updateItems` (a lista mudou); `setItems` volta ao topo e é só
+  para lista nova. A borealis devolve o foco **depois** do `onResume`.
 - **Stream que cai se recupera sozinho**, com aviso persistente
   (`PlayerControls::setNotice`). Provedores costumam fechar a conexão sem erro:
   o mpv só marca `eof-reached` e pausa. Quem vigia é

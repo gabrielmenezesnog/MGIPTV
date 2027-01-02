@@ -24,6 +24,13 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.3.3
+
+- **A lista não volta mais para o começo:** ao sair da ficha, dos episódios ou
+  do player, você continua no mesmo título e na mesma posição. Vale para canais,
+  filmes, séries, busca, favoritos e histórico.
+- **Favoritos e Histórico:** remover um item mantém você no mesmo lugar.
+
 ## O que mudou na 1.3.2
 
 - **Canal que caía e ficava parado:** o player agora percebe quando o sinal cai

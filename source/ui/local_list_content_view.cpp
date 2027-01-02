@@ -91,12 +91,17 @@ void LocalListContentView::applyFilter(int next) {
         applyFilter(0);
         return;
     }
+    // O mesmo filtro (voltar de outra tela, remover um item) não volta ao topo.
+    bool sameFilter = next == filter;
     filter = next;
     for (int i = 0; i < 4; i++) filterButtons[i]->setSelected(i == filter);
     chips->setLastFocusedView(filterButtons[filter]);
 
     if (!shown.empty()) {
-        grid->setItems(shown);
+        if (sameFilter)
+            grid->updateItems(shown);
+        else
+            grid->setItems(shown);
     } else if (history) {
         grid->showMessage(ui::icon::history, "Nada assistido ainda",
                           "O que você assistir aparece aqui, para continuar de onde parou.");

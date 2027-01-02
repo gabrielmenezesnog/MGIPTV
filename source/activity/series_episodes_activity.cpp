@@ -258,7 +258,8 @@ brls::View* SeriesEpisodesActivity::createContentView() {
         list->setDefaultCellFocus(brls::IndexPath(0, static_cast<size_t>(focusRow)));
         list->reloadData();
         pane->hide();
-        if (wantFocus) brls::Application::giveFocus(list);
+        // Na volta de outra tela o foco já foi devolvido a uma célula reciclada.
+        if (wantFocus || ui::focusInside(list)) brls::Application::giveFocus(list);
         wantFocus = false;
     };
     main->addView(area);
@@ -442,19 +443,37 @@ void SeriesEpisodesActivity::onResume() {
         }
         if (found) break;
     }
-    // O foco que a borealis vai devolver aponta para uma célula que será
-    // reciclada; a recarga acontece no desenho seguinte e refoca.
+    // Mesmo episódio: só atualiza o progresso, sem mexer na rolagem.
+    if (target == season && row == focusRow && !pending) {
+        refreshCells(list);
+        return;
+    }
+    // A recarga acontece no desenho seguinte, já com o foco devolvido: quem
+    // estava na lista volta a ela, quem estava em "Assistir" continua no botão.
     season = target;
     focusRow = row;
     pending = true;
-    wantFocus = true;
     for (size_t i = 0; i < seasonButtons.size(); i++) seasonButtons[i]->setSelected(i == season);
+}
+
+void SeriesEpisodesActivity::refreshCells(brls::View* view) {
+    if (auto* cell = dynamic_cast<EpisodeCell*>(view)) {
+        const auto& episodes = info.episodesBySeason[season].second;
+        int row = cell->getIndexPath().row;
+        if (row >= 0 && row < static_cast<int>(episodes.size())) cell->set(episodes[row]);
+        return;
+    }
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (brls::View* child : box->getChildren()) refreshCells(child);
+    }
 }
 
 void SeriesEpisodesActivity::playEpisode(size_t s, int row) {
     if (s >= info.episodesBySeason.size()) return;
     const auto& episodes = info.episodesBySeason[s].second;
     if (row < 0 || row >= static_cast<int>(episodes.size())) return;
+    // Se nada for para o histórico (o vídeo não abriu), volta neste episódio.
+    focusRow = row;
     std::vector<iptv::CatalogItem> playlist = episodePlaylist(series, info);
     std::string wanted = episodeId(episodes[row]);
     for (const auto& item : playlist) {

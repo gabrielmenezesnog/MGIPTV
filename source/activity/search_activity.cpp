@@ -88,7 +88,7 @@ void SearchActivity::onContentAvailable() {
 }
 
 void SearchActivity::onResume() {
-    if (searched && !searching && !grid->getItems().empty()) showTab();
+    if (searched && !searching) grid->refresh();
 }
 
 void SearchActivity::openKeyboard() {
