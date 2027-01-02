@@ -37,6 +37,9 @@ class PosterSlot : public brls::Box {
         setHideHighlightBackground(true);
         setHighlightPadding(3);
         setHighlightCornerRadius(14);
+        // Uma vez só: a capa é reaproveitada na rolagem, e cada reconhecedor a
+        // mais abriria a tela de novo no mesmo toque.
+        addGestureRecognizer(new brls::TapGestureRecognizer(this));
 
         card = new brls::Box();
         card->setWidth(spec.width);
@@ -313,7 +316,6 @@ class PosterGrid::Source : public brls::RecyclerDataSource {
                 }
                 return true;
             });
-            slot->addGestureRecognizer(new brls::TapGestureRecognizer(slot));
             slot->registerAction("Favoritar", brls::BUTTON_X, [grid, position, slot](brls::View*) {
                 if (position >= grid->items.size()) return true;
                 iptv::CatalogItem item = grid->items[position];

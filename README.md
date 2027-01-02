@@ -24,6 +24,11 @@ navegação por controle) e [mpv](https://mpv.io/)/FFmpeg para reprodução.
 - "Surpreenda-me": sorteia um filme aleatório
 - Interface em português
 
+## O que mudou na 1.3.4
+
+- **Toque nas capas:** depois de rolar a lista, um toque podia abrir a mesma
+  tela várias vezes, e era preciso voltar várias vezes. Agora abre uma só.
+
 ## O que mudou na 1.3.3
 
 - **A lista não volta mais para o começo:** ao sair da ficha, dos episódios ou
